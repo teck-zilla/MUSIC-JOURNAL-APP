@@ -28,10 +28,12 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
   const initialError = mapSignInError(rawError);
 
   return (
-    <main>
-      <h1>Sign in</h1>
-      <p>Sign in to Music Story.</p>
-      <SignInForm initialError={initialError} />
+    <main className="page-shell">
+      <section className="card stack">
+        <h1>Sign in</h1>
+        <p className="muted">Sign in to Music Story.</p>
+        <SignInForm initialError={initialError} />
+      </section>
     </main>
   );
 }

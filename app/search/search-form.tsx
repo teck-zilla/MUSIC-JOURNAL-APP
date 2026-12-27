@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { wipeClientCaches } from '@/lib/client-cache';
 import type { SongSearchResult } from '@/lib/song-search';
 
 const DEBOUNCE_MS = 300;
@@ -47,6 +49,7 @@ function readError(value: unknown): string | null {
 }
 
 export function SearchForm() {
+  const router = useRouter();
   const [query, setQuery] = useState('');
   const [songs, setSongs] = useState<SongSearchResult[]>([]);
   const [showingSavedSongs, setShowingSavedSongs] = useState(false);
@@ -68,6 +71,13 @@ export function SearchForm() {
               headers: { Accept: 'application/json' },
             },
           );
+          if (response.status === 401) {
+            await wipeClientCaches();
+            router.replace('/signin');
+            router.refresh();
+            return;
+          }
+
           const payload: unknown = await response.json();
 
           if (!response.ok) {
@@ -104,32 +114,40 @@ export function SearchForm() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [query]);
+  }, [query, router]);
 
   return (
-    <section>
-      <label htmlFor="song-search">Song search</label>
-      <input
-        id="song-search"
-        type="search"
-        value={query}
-        onChange={(event) => {
-          const nextQuery = event.target.value;
-          setQuery(nextQuery);
-          if (nextQuery.trim().length < MIN_QUERY_LENGTH) {
-            setSongs([]);
-            setShowingSavedSongs(false);
-            setMessage(null);
-          }
-        }}
-      />
+    <section className="stack">
+      <div className="stack">
+        <label htmlFor="song-search">Song search</label>
+        <input
+          id="song-search"
+          type="search"
+          className="field-input"
+          placeholder="Search by song title or artist"
+          value={query}
+          onChange={(event) => {
+            const nextQuery = event.target.value;
+            setQuery(nextQuery);
+            if (nextQuery.trim().length < MIN_QUERY_LENGTH) {
+              setSongs([]);
+              setShowingSavedSongs(false);
+              setMessage(null);
+            }
+          }}
+        />
+      </div>
 
-      <p aria-live="polite">{message}</p>
-      {showingSavedSongs ? <p>Showing saved songs.</p> : null}
+      {message ? (
+        <p aria-live="polite" className="muted">
+          {message}
+        </p>
+      ) : null}
+      {showingSavedSongs ? <p className="muted">Showing saved songs.</p> : null}
 
-      <ul>
+      <ul className="song-list">
         {songs.map((song) => (
-          <li key={song.id}>
+          <li key={song.id} className="song-list-item">
             <strong>{song.title}</strong> — {song.artist}
             {song.album ? ` · ${song.album}` : ''}
           </li>

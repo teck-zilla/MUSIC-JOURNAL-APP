@@ -1,0 +1,47 @@
+import Link from 'next/link';
+import { SignOutButton } from './sign-out-button';
+
+type AppNavProps = {
+  activePath: '/' | '/search';
+  displayName: string;
+};
+
+const NAV_ITEMS: ReadonlyArray<{ href: '/' | '/search'; label: string }> = [
+  { href: '/', label: 'Journal' },
+  { href: '/search', label: 'Search' },
+];
+
+export function AppNav({ activePath, displayName }: AppNavProps) {
+  return (
+    <>
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
+      <header className="app-header">
+        <div className="app-header-inner">
+          <div className="row">
+            <Link href="/" className="brand-link">
+              Music Story
+            </Link>
+            <nav aria-label="Main navigation" className="nav-links">
+              {NAV_ITEMS.map((item) => (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className="nav-link"
+                  aria-current={activePath === item.href ? 'page' : undefined}
+                >
+                  {item.label}
+                </Link>
+              ))}
+            </nav>
+          </div>
+          <div className="header-account">
+            <span className="member-name">{displayName}</span>
+            <SignOutButton />
+          </div>
+        </div>
+      </header>
+    </>
+  );
+}

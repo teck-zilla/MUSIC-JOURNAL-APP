@@ -41,21 +41,22 @@ export function SignInForm({ initialError = null }: SignInFormProps) {
   }
 
   return (
-    <div>
-      <label>
+    <div className="stack">
+      <label className="row">
         <input
           type="checkbox"
           checked={ageConfirmed}
           onChange={(event) => setAgeConfirmed(event.target.checked)}
-        />{' '}
-        I am 13 or older
+        />
+        <span>I am 13 or older</span>
       </label>
 
-      <div>
+      <div className="row">
         {providers.map((provider) => (
           <button
             key={provider.id}
             type="button"
+            className="button-primary"
             disabled={!ageConfirmed || pendingProvider !== null}
             onClick={() => void signIn(provider.id)}
           >
@@ -64,7 +65,11 @@ export function SignInForm({ initialError = null }: SignInFormProps) {
         ))}
       </div>
 
-      {error ? <p role="alert">{error}</p> : null}
+      {error ? (
+        <p role="alert" className="alert">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }
