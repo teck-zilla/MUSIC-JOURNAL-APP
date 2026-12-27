@@ -4,6 +4,8 @@ import { getAuth } from '@/lib/auth';
 import { mapSignInError } from '@/lib/auth-helpers';
 import { SignInForm } from './sign-in-form';
 
+export const dynamic = 'force-dynamic';
+
 type SignInPageProps = {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
@@ -15,8 +17,9 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
     cookieStore.has('__Secure-better-auth.session_token');
 
   if (hasSessionCookie) {
+    const requestHeaders = await headers();
     const session = await getAuth().api.getSession({
-      headers: await headers(),
+      headers: requestHeaders,
     });
     if (session?.user?.id) {
       redirect('/');

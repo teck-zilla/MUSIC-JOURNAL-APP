@@ -2,6 +2,8 @@ import Link from 'next/link';
 import { requireServerSession } from '@/lib/session';
 import { AppNav } from './app-nav';
 
+export const dynamic = 'force-dynamic';
+
 export default async function HomePage() {
   const member = await requireServerSession();
 
