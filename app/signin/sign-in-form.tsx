@@ -11,9 +11,13 @@ const providers = [
   { id: 'discord', label: 'Continue with Discord' },
 ] as const;
 
-export function SignInForm() {
+type SignInFormProps = {
+  initialError?: string | null;
+};
+
+export function SignInForm({ initialError = null }: SignInFormProps) {
   const [ageConfirmed, setAgeConfirmed] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError);
   const [pendingProvider, setPendingProvider] = useState<string | null>(null);
 
   async function signIn(provider: 'google' | 'github' | 'discord') {
@@ -21,10 +25,15 @@ export function SignInForm() {
     setError(null);
     setPendingProvider(provider);
     try {
-      await authClient.signIn.social({
+      const result = await authClient.signIn.social({
         provider,
         callbackURL: '/',
+        errorCallbackURL: '/signin',
       });
+      if (result.error || !result.data?.url) {
+        setError('Sign in could not start. Please try again.');
+        setPendingProvider(null);
+      }
     } catch {
       setError('Sign in could not start. Please try again.');
       setPendingProvider(null);
