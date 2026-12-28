@@ -80,7 +80,10 @@ export async function listMemberEntries(
     where: { AND: andConditions },
     orderBy: [{ listenedAt: 'desc' }, { id: 'asc' }],
     take: JOURNAL_PAGE_SIZE + 1,
-    include: { song: { select: ENTRY_SONG_SUMMARY_SELECT } },
+    include: {
+      song: { select: ENTRY_SONG_SUMMARY_SELECT },
+      share: { select: { id: true } },
+    },
   });
 
   const hasMore = rows.length > JOURNAL_PAGE_SIZE;

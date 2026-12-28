@@ -8,6 +8,7 @@ type AppNavProps = {
     | '/search'
     | '/discover'
     | '/insights'
+    | '/community'
     | '/profile'
     | '/settings';
   displayName: string;
@@ -20,6 +21,7 @@ const NAV_ITEMS: ReadonlyArray<{
     | '/search'
     | '/discover'
     | '/insights'
+    | '/community'
     | '/profile'
     | '/settings';
   label: string;
@@ -28,6 +30,7 @@ const NAV_ITEMS: ReadonlyArray<{
   { href: '/search', label: 'Search' },
   { href: '/discover', label: 'Discover' },
   { href: '/insights', label: 'Insights' },
+  { href: '/community', label: 'Community' },
   { href: '/profile', label: 'Profile' },
   { href: '/settings', label: 'Settings' },
 ];

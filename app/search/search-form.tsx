@@ -629,6 +629,16 @@ export function SearchForm({ memberId }: SearchFormProps) {
       const payload: unknown = await response.json();
 
       if (response.ok && isSaveEntryResponse(payload)) {
+        if (draft.shared) {
+          await fetch('/api/community/shares', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            body: JSON.stringify({ entryId: payload.entry.id }),
+          }).catch(() => null);
+        }
         await deleteOutboxRecord(draft.clientId);
         notifyOutboxUpdated();
         setSavedEntries((prev) =>
@@ -1020,6 +1030,7 @@ export function SearchForm({ memberId }: SearchFormProps) {
         <JournalModal
           song={modalSong}
           initialDraft={editingDraft}
+          shareDisabled={!isOnline}
           onClose={() => {
             setModalSong(null);
             setEditingDraft(null);

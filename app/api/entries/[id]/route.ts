@@ -91,7 +91,10 @@ export async function PATCH(request: Request, context: EntryRouteContext) {
           ? { listenedAt: parsedListenedAt }
           : {}),
       },
-      include: { song: { select: ENTRY_SONG_SUMMARY_SELECT } },
+      include: {
+        song: { select: ENTRY_SONG_SUMMARY_SELECT },
+        share: { select: { id: true } },
+      },
     });
 
     invalidateMemberDerivedCaches(userId);

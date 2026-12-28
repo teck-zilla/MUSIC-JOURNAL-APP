@@ -714,3 +714,24 @@ a.apple-music-badge:hover {
   color: var(--text-muted);
   font-weight: 600;
 }
+
+.share-toggle-box {
+  padding: 0.75rem 0.9rem;
+  border-radius: 0.5rem;
+  background-color: var(--bg);
+  border: 1px solid var(--surface-border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.share-toggle-box p {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.community-author {
+  font-weight: 700;
+  font-size: 0.95rem;
+  color: var(--accent);
+}

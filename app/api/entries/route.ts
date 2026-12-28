@@ -145,7 +145,10 @@ export async function POST(request: Request) {
       // Idempotency check runs before daily limit so a retried save always returns 200 with the existing entry (FR-19).
       const existing = await tx.journalEntry.findUnique({
         where: { userId_clientId: { userId, clientId } },
-        include: { song: { select: ENTRY_SONG_SUMMARY_SELECT } },
+        include: {
+          song: { select: ENTRY_SONG_SUMMARY_SELECT },
+          share: { select: { id: true } },
+        },
       });
       if (existing) {
         return { kind: 'existing' as const, entry: existing };
@@ -172,7 +175,10 @@ export async function POST(request: Request) {
           origin,
           listenedAt,
         },
-        include: { song: { select: ENTRY_SONG_SUMMARY_SELECT } },
+        include: {
+          song: { select: ENTRY_SONG_SUMMARY_SELECT },
+          share: { select: { id: true } },
+        },
       });
 
       await tx.usageCounter.upsert({
