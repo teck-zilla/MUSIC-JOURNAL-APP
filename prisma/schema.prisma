@@ -266,7 +266,7 @@ model ConnectionIssue {
 
 model Song {
   id              String         @id @default(cuid())
-  itunesTrackId   Int?           @unique
+  itunesTrackId   BigInt?        @unique
   title           String         @db.VarChar(300)
   artist          String         @db.VarChar(300)
   album           String?        @db.VarChar(300)

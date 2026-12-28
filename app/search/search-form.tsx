@@ -98,7 +98,7 @@ export function SearchForm() {
 
           setSongs(payload.songs);
           setShowingSavedSongs(payload.showingSavedSongs);
-          setMessage(null);
+          setMessage(payload.songs.length === 0 ? 'No songs found.' : null);
         } catch {
           if (controller.signal.aborted) return;
           setSongs([]);

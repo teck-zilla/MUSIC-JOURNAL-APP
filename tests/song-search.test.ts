@@ -58,6 +58,64 @@ describe('song search helpers', () => {
     ).toThrow('Invalid iTunes response');
   });
 
+  it('deduplicates trackIds and treats empty optional URLs as null', () => {
+    const songs = parseItunesResponse({
+      resultCount: 3,
+      results: [
+        {
+          trackId: 42,
+          trackName: 'Song A',
+          artistName: 'Artist A',
+          previewUrl: '',
+          artworkUrl100: '',
+          trackViewUrl: 'https://example.test/song-a',
+        },
+        {
+          trackId: 42,
+          trackName: 'Song A Duplicate',
+          artistName: 'Artist A',
+        },
+        {
+          trackId: 99,
+          trackName: 'Song B',
+          artistName: 'Artist B',
+          collectionName: null,
+        },
+      ],
+    });
+    expect(songs).toHaveLength(2);
+    expect(songs[0]).toMatchObject({
+      itunesTrackId: 42,
+      previewUrl: null,
+      artworkUrl: null,
+      trackViewUrl: 'https://example.test/song-a',
+    });
+    expect(songs[1]).toMatchObject({
+      itunesTrackId: 99,
+      album: null,
+    });
+  });
+
+  it('returns an empty list when iTunes finds zero matches', () => {
+    expect(parseItunesResponse({ resultCount: 0, results: [] })).toEqual([]);
+  });
+
+  it('accepts iTunes trackIds larger than 32-bit signed INT4', () => {
+    const songs = parseItunesResponse({
+      resultCount: 1,
+      results: [
+        {
+          trackId: 6815465323,
+          trackName: 'New Release',
+          artistName: 'Modern Artist',
+        },
+      ],
+    });
+    expect(songs).toHaveLength(1);
+    expect(songs[0]?.itunesTrackId).toBe(6815465323);
+    expect(BigInt(songs[0]?.itunesTrackId ?? 0)).toBe(BigInt('6815465323'));
+  });
+
   it('starts the daily counter at UTC midnight', () => {
     expect(
       startOfUtcDay(new Date('2026-11-24T23:59:59.000Z')).toISOString(),

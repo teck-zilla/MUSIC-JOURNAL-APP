@@ -15,22 +15,28 @@ export const searchQuerySchema = z.object({
   q: z.string().trim().min(SEARCH_MIN_QUERY_LENGTH),
 });
 
+const optionalUrlSchema = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.url().optional(),
+);
+
 const itunesTrackSchema = z.object({
-  trackId: z.number().int().positive(),
+  // Newer iTunes trackIds exceed 32-bit INT4 (e.g. 6815465323); allow any safe positive JS integer.
+  trackId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   trackName: z.string().min(1),
   artistName: z.string().min(1),
-  collectionName: z.string().optional(),
-  primaryGenreName: z.string().optional(),
-  releaseDate: z.string().optional(),
-  trackTimeMillis: z.number().int().nonnegative().optional(),
-  artworkUrl100: z.url().optional(),
-  previewUrl: z.url().optional(),
-  trackViewUrl: z.url().optional(),
+  collectionName: z.string().nullish(),
+  primaryGenreName: z.string().nullish(),
+  releaseDate: z.string().nullish(),
+  trackTimeMillis: z.number().int().nonnegative().nullish(),
+  artworkUrl100: optionalUrlSchema.nullish(),
+  previewUrl: optionalUrlSchema.nullish(),
+  trackViewUrl: optionalUrlSchema.nullish(),
 });
 
-const itunesResponseSchema = z.object({
+const itunesEnvelopeSchema = z.object({
   resultCount: z.number().int().nonnegative(),
-  results: z.array(itunesTrackSchema),
+  results: z.array(z.unknown()),
 });
 
 export type SongCandidate = {
@@ -67,7 +73,7 @@ function clampText(value: string, maxLength: number): string {
   return value.trim().slice(0, maxLength);
 }
 
-function parseReleaseYear(releaseDate: string | undefined): number | null {
+function parseReleaseYear(releaseDate: string | null | undefined): number | null {
   if (!releaseDate) return null;
   const match = /^(\d{4})/.exec(releaseDate);
   const year = match?.[1];
@@ -89,26 +95,45 @@ export function startOfUtcDay(date: Date): Date {
 }
 
 export function parseItunesResponse(payload: unknown): SongCandidate[] {
-  const result = itunesResponseSchema.safeParse(payload);
-  if (!result.success) {
+  const envelope = itunesEnvelopeSchema.safeParse(payload);
+  if (!envelope.success) {
     throw new Error('Invalid iTunes response');
   }
 
-  return result.data.results.slice(0, ITUNES_RESULT_LIMIT).map((track) => ({
-    itunesTrackId: track.trackId,
-    title: clampText(track.trackName, 300),
-    artist: clampText(track.artistName, 300),
-    album: track.collectionName ? clampText(track.collectionName, 300) : null,
-    genre: track.primaryGenreName
-      ? clampText(track.primaryGenreName, 60)
-      : null,
-    releaseYear: parseReleaseYear(track.releaseDate),
-    durationMs: track.trackTimeMillis ?? null,
-    artworkUrl: track.artworkUrl100 ?? null,
-    previewUrl: track.previewUrl ?? null,
-    trackViewUrl: track.trackViewUrl ?? null,
-    source: 'ITUNES',
-  }));
+  const seenTrackIds = new Set<number>();
+  const parsed: SongCandidate[] = [];
+
+  for (const rawTrack of envelope.data.results) {
+    const trackResult = itunesTrackSchema.safeParse(rawTrack);
+    if (!trackResult.success) continue;
+    const track = trackResult.data;
+    if (seenTrackIds.has(track.trackId)) continue;
+    seenTrackIds.add(track.trackId);
+
+    parsed.push({
+      itunesTrackId: track.trackId,
+      title: clampText(track.trackName, 300),
+      artist: clampText(track.artistName, 300),
+      album: track.collectionName ? clampText(track.collectionName, 300) : null,
+      genre: track.primaryGenreName
+        ? clampText(track.primaryGenreName, 60)
+        : null,
+      releaseYear: parseReleaseYear(track.releaseDate),
+      durationMs: track.trackTimeMillis ?? null,
+      artworkUrl: track.artworkUrl100 ?? null,
+      previewUrl: track.previewUrl ?? null,
+      trackViewUrl: track.trackViewUrl ?? null,
+      source: 'ITUNES',
+    });
+
+    if (parsed.length >= ITUNES_RESULT_LIMIT) break;
+  }
+
+  if (envelope.data.results.length > 0 && parsed.length === 0) {
+    throw new Error('Invalid iTunes response');
+  }
+
+  return parsed;
 }
 
 export function toSongResults(songs: Song[]): SongSearchResult[] {
