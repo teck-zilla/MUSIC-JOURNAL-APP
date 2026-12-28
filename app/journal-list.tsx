@@ -43,6 +43,7 @@ type JournalListProps = {
   initialEntries: JournalEntryDto[];
   initialNextCursor: string | null;
   timeZone: string;
+  showLinkDeviceOffer?: boolean;
 };
 
 type EntriesPagePayload = {
@@ -161,9 +162,11 @@ export function JournalList({
   initialEntries,
   initialNextCursor,
   timeZone,
+  showLinkDeviceOffer = false,
 }: JournalListProps) {
   const router = useRouter();
   const [entries, setEntries] = useState<JournalEntryDto[]>(initialEntries);
+  const [dismissedLinkOffer, setDismissedLinkOffer] = useState(false);
   const [queuedEntries, setQueuedEntries] = useState<OutboxRecord[]>([]);
   const [editingOutboxRecord, setEditingOutboxRecord] =
     useState<OutboxRecord | null>(null);
@@ -505,6 +508,33 @@ export function JournalList({
           Add entry
         </Link>
       </div>
+
+      {/* Deferred link-device card appears only after the member's first saved entry (FR-3, A11). */}
+      {showLinkDeviceOffer && !dismissedLinkOffer ? (
+        <section className="card stack" aria-label="Link another device">
+          <div className="song-detail-header">
+            <div>
+              <h2 className="section-subheading">Link another device</h2>
+              <p className="muted">
+                Use an 8-character code and 6-digit PIN to sign in on another
+                phone without using your social account.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="button-secondary"
+              onClick={() => setDismissedLinkOffer(true)}
+            >
+              Dismiss
+            </button>
+          </div>
+          <div className="row">
+            <Link href="/settings" className="button-primary">
+              Set up in Settings
+            </Link>
+          </div>
+        </section>
+      ) : null}
 
       {/* Filter & search controls (FR-22) */}
       <section className="card stack" aria-label="Filter journal entries">
