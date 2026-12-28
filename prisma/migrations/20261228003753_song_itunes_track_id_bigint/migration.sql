@@ -1,0 +1,2 @@
+-- AlterTable
+ALTER TABLE "Song" ALTER COLUMN "itunesTrackId" SET DATA TYPE BIGINT;

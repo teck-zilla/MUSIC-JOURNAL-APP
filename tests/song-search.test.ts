@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ITUNES_RESULT_LIMIT,
+  formatDurationMs,
+  isSafeExternalUrl,
   parseItunesResponse,
   queryKeyFor,
   searchQuerySchema,
+  songIdParamsSchema,
   startOfUtcDay,
+  toArtworkUrl600,
 } from '../lib/song-search';
 
 function itunesPayload(count: number) {
@@ -58,9 +62,86 @@ describe('song search helpers', () => {
     ).toThrow('Invalid iTunes response');
   });
 
+  it('deduplicates trackIds and treats empty optional URLs as null', () => {
+    const songs = parseItunesResponse({
+      resultCount: 3,
+      results: [
+        {
+          trackId: 42,
+          trackName: 'Song A',
+          artistName: 'Artist A',
+          previewUrl: '',
+          artworkUrl100: '',
+          trackViewUrl: 'https://example.test/song-a',
+        },
+        {
+          trackId: 42,
+          trackName: 'Song A Duplicate',
+          artistName: 'Artist A',
+        },
+        {
+          trackId: 99,
+          trackName: 'Song B',
+          artistName: 'Artist B',
+          collectionName: null,
+        },
+      ],
+    });
+    expect(songs).toHaveLength(2);
+    expect(songs[0]).toMatchObject({
+      itunesTrackId: 42,
+      previewUrl: null,
+      artworkUrl: null,
+      trackViewUrl: 'https://example.test/song-a',
+    });
+    expect(songs[1]).toMatchObject({
+      itunesTrackId: 99,
+      album: null,
+    });
+  });
+
+  it('returns an empty list when iTunes finds zero matches', () => {
+    expect(parseItunesResponse({ resultCount: 0, results: [] })).toEqual([]);
+  });
+
+  it('accepts iTunes trackIds larger than 32-bit signed INT4', () => {
+    const songs = parseItunesResponse({
+      resultCount: 1,
+      results: [
+        {
+          trackId: 6815465323,
+          trackName: 'New Release',
+          artistName: 'Modern Artist',
+        },
+      ],
+    });
+    expect(songs).toHaveLength(1);
+    expect(songs[0]?.itunesTrackId).toBe(6815465323);
+    expect(BigInt(songs[0]?.itunesTrackId ?? 0)).toBe(BigInt('6815465323'));
+  });
+
   it('starts the daily counter at UTC midnight', () => {
     expect(
       startOfUtcDay(new Date('2026-11-24T23:59:59.000Z')).toISOString(),
     ).toBe('2026-11-24T00:00:00.000Z');
+  });
+
+  it('validates song detail route params and builds 600px detail art URLs (FR-12)', () => {
+    expect(songIdParamsSchema.safeParse({ id: 'ck_song_123' }).success).toBe(true);
+    expect(songIdParamsSchema.safeParse({ id: '   ' }).success).toBe(false);
+
+    expect(
+      toArtworkUrl600('https://is1-ssl.mzstatic.com/image/thumb/Music/v4/100x100bb.jpg'),
+    ).toBe('https://is1-ssl.mzstatic.com/image/thumb/Music/v4/600x600bb.jpg');
+    expect(toArtworkUrl600(null)).toBeNull();
+    expect(toArtworkUrl600('javascript:alert(1)')).toBeNull();
+
+    expect(isSafeExternalUrl('https://music.apple.com/us/album/id123')).toBe(true);
+    expect(isSafeExternalUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeExternalUrl(null)).toBe(false);
+
+    expect(formatDurationMs(210000)).toBe('3:30');
+    expect(formatDurationMs(65000)).toBe('1:05');
+    expect(formatDurationMs(null)).toBeNull();
   });
 });

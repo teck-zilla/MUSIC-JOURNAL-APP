@@ -1,9 +1,15 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { wipeClientCaches } from '@/lib/client-cache';
-import type { SongSearchResult } from '@/lib/song-search';
+import {
+  formatDurationMs,
+  isSafeExternalUrl,
+  shouldRecordPreviewPlay,
+  type SongDetail,
+  type SongSearchResult,
+} from '@/lib/song-display';
 
 const DEBOUNCE_MS = 300;
 const MIN_QUERY_LENGTH = 2;
@@ -12,6 +18,10 @@ const SEARCH_SOURCES = new Set(['ITUNES', 'OFFLINE_SEED', 'MANUAL']);
 type SearchResponse = {
   songs: SongSearchResult[];
   showingSavedSongs: boolean;
+};
+
+type SongDetailResponse = {
+  song: SongDetail;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -33,6 +43,17 @@ function isSong(value: unknown): value is SongSearchResult {
   );
 }
 
+function isSongDetail(value: unknown): value is SongDetail {
+  if (!isSong(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    (record.genre === null || typeof record.genre === 'string') &&
+    (record.releaseYear === null || typeof record.releaseYear === 'number') &&
+    (record.durationMs === null || typeof record.durationMs === 'number') &&
+    (record.artworkUrl600 === null || typeof record.artworkUrl600 === 'string')
+  );
+}
+
 function isSearchResponse(value: unknown): value is SearchResponse {
   return (
     isRecord(value) &&
@@ -42,10 +63,37 @@ function isSearchResponse(value: unknown): value is SearchResponse {
   );
 }
 
+function isSongDetailResponse(value: unknown): value is SongDetailResponse {
+  return isRecord(value) && isSongDetail(value.song);
+}
+
 function readError(value: unknown): string | null {
   if (!isRecord(value) || !('error' in value)) return null;
   const error: unknown = value.error;
   return typeof error === 'string' ? error : null;
+}
+
+function AppleMusicBadge({
+  trackViewUrl,
+  songTitle,
+}: {
+  trackViewUrl: string | null;
+  songTitle: string;
+}) {
+  if (isSafeExternalUrl(trackViewUrl) && trackViewUrl) {
+    return (
+      <a
+        href={trackViewUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="apple-music-badge"
+        aria-label={`Listen to ${songTitle} on Apple Music (opens in new tab)`}
+      >
+        Apple Music
+      </a>
+    );
+  }
+  return <span className="apple-music-badge">Apple Music</span>;
 }
 
 export function SearchForm() {
@@ -54,6 +102,89 @@ export function SearchForm() {
   const [songs, setSongs] = useState<SongSearchResult[]>([]);
   const [showingSavedSongs, setShowingSavedSongs] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [playingSongId, setPlayingSongId] = useState<string | null>(null);
+  const [audioError, setAudioError] = useState<string | null>(null);
+  const [detailSong, setDetailSong] = useState<SongDetail | null>(null);
+  const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const playTrackRef = useRef<{
+    songId: string;
+    recorded: boolean;
+  } | null>(null);
+
+  async function recordPreviewPlay(songId: string, playedMs: number) {
+    try {
+      const response = await fetch('/api/plays', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          songId,
+          origin: 'SEARCH',
+          playedMs: Math.min(Math.round(playedMs), 60_000),
+          playedAt: new Date().toISOString(),
+        }),
+      });
+      if (response.status === 401) {
+        await wipeClientCaches();
+        router.replace('/signin');
+        router.refresh();
+      }
+    } catch {
+      // Non-fatal: keep audio playback smooth if reporting fails temporarily.
+      setAudioError('Could not save preview play right now.');
+    }
+  }
+
+  function maybeRecordCurrentPreview(audio: HTMLAudioElement | null) {
+    const active = playTrackRef.current;
+    if (!active || active.recorded || !audio) return;
+
+    const playedMs = audio.currentTime * 1000;
+    if (!shouldRecordPreviewPlay(playedMs)) return;
+
+    active.recorded = true;
+    void recordPreviewPlay(active.songId, playedMs);
+  }
+
+  function stopPreview() {
+    const audio = audioRef.current;
+    maybeRecordCurrentPreview(audio);
+    playTrackRef.current = null;
+    if (audio) {
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+    }
+    setPlayingSongId(null);
+  }
+
+  useEffect(() => {
+    return () => {
+      const audio = audioRef.current;
+      playTrackRef.current = null;
+      if (audio) {
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!detailSong) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setDetailSong(null);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [detailSong]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -71,6 +202,7 @@ export function SearchForm() {
               headers: { Accept: 'application/json' },
             },
           );
+
           if (response.status === 401) {
             await wipeClientCaches();
             router.replace('/signin');
@@ -98,7 +230,7 @@ export function SearchForm() {
 
           setSongs(payload.songs);
           setShowingSavedSongs(payload.showingSavedSongs);
-          setMessage(null);
+          setMessage(payload.songs.length === 0 ? 'No songs found.' : null);
         } catch {
           if (controller.signal.aborted) return;
           setSongs([]);
@@ -116,6 +248,86 @@ export function SearchForm() {
     };
   }, [query, router]);
 
+  async function togglePreview(song: SongSearchResult) {
+    setAudioError(null);
+    if (!song.previewUrl || !isSafeExternalUrl(song.previewUrl)) return;
+
+    if (playingSongId === song.id) {
+      stopPreview();
+      return;
+    }
+
+    // Reuse a single audio element so only one 30-second preview can play at a time (FR-12).
+    if (!audioRef.current) {
+      const element = new Audio();
+      element.preload = 'none';
+      element.addEventListener('timeupdate', () => {
+        maybeRecordCurrentPreview(element);
+      });
+      element.addEventListener('ended', () => {
+        maybeRecordCurrentPreview(element);
+        playTrackRef.current = null;
+        setPlayingSongId(null);
+      });
+      element.addEventListener('error', () => {
+        playTrackRef.current = null;
+        setPlayingSongId(null);
+        setAudioError('Preview could not play. Please try another song.');
+      });
+      audioRef.current = element;
+    }
+
+    const audio = audioRef.current;
+    maybeRecordCurrentPreview(audio);
+    playTrackRef.current = null;
+    audio.pause();
+    audio.src = song.previewUrl;
+    audio.currentTime = 0;
+
+    try {
+      await audio.play();
+      playTrackRef.current = {
+        songId: song.id,
+        recorded: false,
+      };
+      setPlayingSongId(song.id);
+    } catch {
+      playTrackRef.current = null;
+      setPlayingSongId(null);
+      setAudioError('Preview could not play. Please try again.');
+    }
+  }
+
+  async function openDetails(songId: string) {
+    setDetailError(null);
+    setDetailLoadingId(songId);
+    try {
+      const response = await fetch(`/api/songs/${encodeURIComponent(songId)}`, {
+        headers: { Accept: 'application/json' },
+      });
+
+      if (response.status === 401) {
+        await wipeClientCaches();
+        router.replace('/signin');
+        router.refresh();
+        return;
+      }
+
+      const payload: unknown = await response.json();
+      if (!response.ok || !isSongDetailResponse(payload)) {
+        setDetailError(readError(payload) ?? 'Could not load song details.');
+        setDetailLoadingId(null);
+        return;
+      }
+
+      setDetailSong(payload.song);
+      setDetailLoadingId(null);
+    } catch {
+      setDetailError('Could not load song details.');
+      setDetailLoadingId(null);
+    }
+  }
+
   return (
     <section className="stack">
       <div className="stack">
@@ -130,6 +342,7 @@ export function SearchForm() {
             const nextQuery = event.target.value;
             setQuery(nextQuery);
             if (nextQuery.trim().length < MIN_QUERY_LENGTH) {
+              stopPreview();
               setSongs([]);
               setShowingSavedSongs(false);
               setMessage(null);
@@ -144,15 +357,189 @@ export function SearchForm() {
         </p>
       ) : null}
       {showingSavedSongs ? <p className="muted">Showing saved songs.</p> : null}
+      {audioError ? (
+        <p role="alert" className="alert">
+          {audioError}
+        </p>
+      ) : null}
+      {detailError ? (
+        <p role="alert" className="alert">
+          {detailError}
+        </p>
+      ) : null}
 
       <ul className="song-list">
-        {songs.map((song) => (
-          <li key={song.id} className="song-list-item">
-            <strong>{song.title}</strong> — {song.artist}
-            {song.album ? ` · ${song.album}` : ''}
-          </li>
-        ))}
+        {songs.map((song) => {
+          const isPlaying = playingSongId === song.id;
+          const hasPreview = isSafeExternalUrl(song.previewUrl);
+          const hasArt = isSafeExternalUrl(song.artworkUrl);
+          const showAppleBadge =
+            song.source !== 'MANUAL' &&
+            (hasArt || hasPreview || isSafeExternalUrl(song.trackViewUrl));
+
+          return (
+            <li key={song.id} className="song-list-item song-card">
+              {hasArt && song.artworkUrl ? (
+                // Apple Search API terms prohibit rehosting/proxying artwork; load 100 px art directly and lazily (FR-12, PRD 7.7).
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={song.artworkUrl}
+                  alt=""
+                  width={100}
+                  height={100}
+                  loading="lazy"
+                  decoding="async"
+                  className="song-art-100"
+                />
+              ) : (
+                <div className="song-art-placeholder" aria-hidden="true">
+                  ♪
+                </div>
+              )}
+
+              <div className="song-card-body">
+                <div>
+                  <div className="song-title">{song.title}</div>
+                  <div className="muted">{song.artist}</div>
+                  {song.album ? (
+                    <div className="song-album">{song.album}</div>
+                  ) : null}
+                </div>
+
+                <div className="song-actions">
+                  {hasPreview ? (
+                    <button
+                      type="button"
+                      className="button-primary"
+                      aria-pressed={isPlaying}
+                      aria-label={
+                        isPlaying
+                          ? `Pause preview of ${song.title} by ${song.artist}`
+                          : `Play 30 second preview of ${song.title} by ${song.artist}`
+                      }
+                      onClick={() => void togglePreview(song)}
+                    >
+                      {isPlaying ? 'Pause' : 'Play preview'}
+                    </button>
+                  ) : null}
+
+                  {showAppleBadge ? (
+                    <AppleMusicBadge
+                      trackViewUrl={song.trackViewUrl}
+                      songTitle={song.title}
+                    />
+                  ) : null}
+
+                  <button
+                    type="button"
+                    className="button-secondary"
+                    disabled={detailLoadingId === song.id}
+                    onClick={() => void openDetails(song.id)}
+                  >
+                    {detailLoadingId === song.id ? 'Loading...' : 'Details'}
+                  </button>
+                </div>
+              </div>
+            </li>
+          );
+        })}
       </ul>
+
+      {detailSong ? (
+        <div
+          className="song-detail-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="song-detail-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setDetailSong(null);
+            }
+          }}
+        >
+          <div className="song-detail-dialog stack">
+            <div className="song-detail-header">
+              <h2 id="song-detail-title">{detailSong.title}</h2>
+              <button
+                type="button"
+                className="button-secondary"
+                onClick={() => setDetailSong(null)}
+              >
+                Close
+              </button>
+            </div>
+
+            {isSafeExternalUrl(detailSong.artworkUrl600) &&
+            detailSong.artworkUrl600 ? (
+              // Load 600x600 art on the detail view only directly from Apple CDN (FR-12, PRD 7.7).
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={detailSong.artworkUrl600}
+                alt={`Album artwork for ${detailSong.title} by ${detailSong.artist}`}
+                width={600}
+                height={600}
+                loading="lazy"
+                decoding="async"
+                className="song-art-600"
+              />
+            ) : (
+              <div className="song-art-placeholder song-art-600-placeholder" aria-hidden="true">
+                ♪
+              </div>
+            )}
+
+            <div className="stack">
+              <p className="muted">
+                <strong>Artist:</strong> {detailSong.artist}
+              </p>
+              {detailSong.album ? (
+                <p className="muted">
+                  <strong>Album:</strong> {detailSong.album}
+                </p>
+              ) : null}
+              {detailSong.genre ? (
+                <p className="muted">
+                  <strong>Genre:</strong> {detailSong.genre}
+                </p>
+              ) : null}
+              {detailSong.releaseYear ? (
+                <p className="muted">
+                  <strong>Year:</strong> {detailSong.releaseYear}
+                </p>
+              ) : null}
+              {formatDurationMs(detailSong.durationMs) ? (
+                <p className="muted">
+                  <strong>Duration:</strong>{' '}
+                  {formatDurationMs(detailSong.durationMs)}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="song-actions">
+              {isSafeExternalUrl(detailSong.previewUrl) ? (
+                <button
+                  type="button"
+                  className="button-primary"
+                  aria-pressed={playingSongId === detailSong.id}
+                  onClick={() => void togglePreview(detailSong)}
+                >
+                  {playingSongId === detailSong.id ? 'Pause' : 'Play preview'}
+                </button>
+              ) : null}
+
+              {detailSong.source !== 'MANUAL' &&
+              (isSafeExternalUrl(detailSong.artworkUrl600) ||
+                isSafeExternalUrl(detailSong.previewUrl) ||
+                isSafeExternalUrl(detailSong.trackViewUrl)) ? (
+                <AppleMusicBadge
+                  trackViewUrl={detailSong.trackViewUrl}
+                  songTitle={detailSong.title}
+                />
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

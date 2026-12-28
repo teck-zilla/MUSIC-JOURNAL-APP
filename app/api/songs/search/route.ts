@@ -48,11 +48,12 @@ async function writeSystemEvent(
 
 async function claimItunesSearch(userId: string): Promise<ClaimResult> {
   return prisma.$transaction(async (tx) => {
-    await tx.$queryRaw(
+    // Use $executeRaw because pg_advisory_xact_lock returns PostgreSQL void, which Prisma $queryRaw cannot deserialize.
+    await tx.$executeRaw(
       Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`member-search:${userId}`}, ${0}::bigint));`,
     );
-    await tx.$queryRaw(
-      Prisma.sql`SELECT pg_advisory_xact_lock(${GLOBAL_RATE_LOCK_KEY});`,
+    await tx.$executeRaw(
+      Prisma.sql`SELECT pg_advisory_xact_lock(${GLOBAL_RATE_LOCK_KEY}::bigint);`,
     );
 
     const day = startOfUtcDay(new Date());
@@ -109,9 +110,10 @@ async function requestItunes(query: string): Promise<ItunesLookup> {
 
 async function upsertItunesTracks(tracks: SongCandidate[]): Promise<Song[]> {
   return Promise.all(
-    tracks.map((track) =>
-      prisma.song.upsert({
-        where: { itunesTrackId: track.itunesTrackId },
+    tracks.map((track) => {
+      const itunesTrackId = BigInt(track.itunesTrackId);
+      return prisma.song.upsert({
+        where: { itunesTrackId },
         update: {
           title: track.title,
           artist: track.artist,
@@ -124,7 +126,7 @@ async function upsertItunesTracks(tracks: SongCandidate[]): Promise<Song[]> {
           trackViewUrl: track.trackViewUrl,
         },
         create: {
-          itunesTrackId: track.itunesTrackId,
+          itunesTrackId,
           title: track.title,
           artist: track.artist,
           album: track.album,
@@ -136,8 +138,8 @@ async function upsertItunesTracks(tracks: SongCandidate[]): Promise<Song[]> {
           trackViewUrl: track.trackViewUrl,
           source: SongSource.ITUNES,
         },
-      }),
-    ),
+      });
+    }),
   );
 }
 
@@ -182,7 +184,10 @@ async function readCachedResults(
   queryKey: string,
 ): Promise<SongSearchResponse | null> {
   const cache = await prisma.searchCache.findUnique({ where: { queryKey } });
-  if (!cache || cache.expiresAt <= new Date()) return null;
+  // Only serve live iTunes cache entries so a temporary fallback never pins a query for 24 hours.
+  if (!cache || cache.expiresAt <= new Date() || cache.source !== SongSource.ITUNES) {
+    return null;
+  }
 
   const songIds = cache.songIds.slice(0, ITUNES_RESULT_LIMIT);
   const rows = await prisma.song.findMany({
@@ -197,19 +202,17 @@ async function readCachedResults(
 
   return {
     songs: toSongResults(songs),
-    showingSavedSongs: cache.source === SongSource.OFFLINE_SEED,
+    showingSavedSongs: false,
   };
 }
 
 async function fallbackResponse(
   query: string,
-  queryKey: string,
   message: string,
   status: number | null = null,
 ) {
   await writeSystemEvent(SystemEventKind.SEARCH_FALLBACK, message, status);
   const songs = await searchCatalogue(query);
-  await cacheResults(queryKey, songs, SongSource.OFFLINE_SEED);
   return NextResponse.json({
     songs: toSongResults(songs),
     showingSavedSongs: true,
@@ -247,7 +250,6 @@ export async function GET(request: Request) {
     if (claim === 'global_limit') {
       return fallbackResponse(
         query,
-        queryKey,
         'Global iTunes search limit reached',
       );
     }
@@ -261,7 +263,6 @@ export async function GET(request: Request) {
       );
       return fallbackResponse(
         query,
-        queryKey,
         'iTunes search unavailable',
         lookup.status,
       );
