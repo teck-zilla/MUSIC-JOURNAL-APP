@@ -1,5 +1,11 @@
 export type SongSourceValue = 'ITUNES' | 'OFFLINE_SEED' | 'MANUAL';
 
+export const MIN_PREVIEW_PLAY_MS = 5000;
+
+export function shouldRecordPreviewPlay(playedMs: number): boolean {
+  return Number.isFinite(playedMs) && playedMs >= MIN_PREVIEW_PLAY_MS;
+}
+
 export type SongSearchResult = {
   id: string;
   title: string;

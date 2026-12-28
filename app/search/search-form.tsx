@@ -6,6 +6,7 @@ import { wipeClientCaches } from '@/lib/client-cache';
 import {
   formatDurationMs,
   isSafeExternalUrl,
+  shouldRecordPreviewPlay,
   type SongDetail,
   type SongSearchResult,
 } from '@/lib/song-display';
@@ -108,9 +109,52 @@ export function SearchForm() {
   const [detailError, setDetailError] = useState<string | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const playTrackRef = useRef<{
+    songId: string;
+    recorded: boolean;
+  } | null>(null);
+
+  async function recordPreviewPlay(songId: string, playedMs: number) {
+    try {
+      const response = await fetch('/api/plays', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          songId,
+          origin: 'SEARCH',
+          playedMs: Math.min(Math.round(playedMs), 60_000),
+          playedAt: new Date().toISOString(),
+        }),
+      });
+      if (response.status === 401) {
+        await wipeClientCaches();
+        router.replace('/signin');
+        router.refresh();
+      }
+    } catch {
+      // Non-fatal: keep audio playback smooth if reporting fails temporarily.
+      setAudioError('Could not save preview play right now.');
+    }
+  }
+
+  function maybeRecordCurrentPreview(audio: HTMLAudioElement | null) {
+    const active = playTrackRef.current;
+    if (!active || active.recorded || !audio) return;
+
+    const playedMs = audio.currentTime * 1000;
+    if (!shouldRecordPreviewPlay(playedMs)) return;
+
+    active.recorded = true;
+    void recordPreviewPlay(active.songId, playedMs);
+  }
 
   function stopPreview() {
     const audio = audioRef.current;
+    maybeRecordCurrentPreview(audio);
+    playTrackRef.current = null;
     if (audio) {
       audio.pause();
       audio.removeAttribute('src');
@@ -122,6 +166,7 @@ export function SearchForm() {
   useEffect(() => {
     return () => {
       const audio = audioRef.current;
+      playTrackRef.current = null;
       if (audio) {
         audio.pause();
         audio.removeAttribute('src');
@@ -216,8 +261,16 @@ export function SearchForm() {
     if (!audioRef.current) {
       const element = new Audio();
       element.preload = 'none';
-      element.addEventListener('ended', () => setPlayingSongId(null));
+      element.addEventListener('timeupdate', () => {
+        maybeRecordCurrentPreview(element);
+      });
+      element.addEventListener('ended', () => {
+        maybeRecordCurrentPreview(element);
+        playTrackRef.current = null;
+        setPlayingSongId(null);
+      });
       element.addEventListener('error', () => {
+        playTrackRef.current = null;
         setPlayingSongId(null);
         setAudioError('Preview could not play. Please try another song.');
       });
@@ -225,14 +278,21 @@ export function SearchForm() {
     }
 
     const audio = audioRef.current;
+    maybeRecordCurrentPreview(audio);
+    playTrackRef.current = null;
     audio.pause();
     audio.src = song.previewUrl;
     audio.currentTime = 0;
 
     try {
       await audio.play();
+      playTrackRef.current = {
+        songId: song.id,
+        recorded: false,
+      };
       setPlayingSongId(song.id);
     } catch {
+      playTrackRef.current = null;
       setPlayingSongId(null);
       setAudioError('Preview could not play. Please try again.');
     }
