@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from 'next/server';
 const PUBLIC_PATHS = [
   '/signin',
   '/link',
+  '/privacy',
+  '/terms',
   '/api/auth',
   '/api/device/activate',
   '/api/cron/maintenance',

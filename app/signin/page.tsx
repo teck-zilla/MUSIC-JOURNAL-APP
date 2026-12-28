@@ -40,6 +40,10 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
         <p className="muted">
           Have an activation code? <Link href="/link">Link this device</Link>
         </p>
+        <p className="muted">
+          <Link href="/privacy">Privacy Policy</Link> ·{' '}
+          <Link href="/terms">Terms of Use</Link>
+        </p>
       </section>
     </main>
   );

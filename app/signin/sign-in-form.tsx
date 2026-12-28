@@ -1,9 +1,22 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createAuthClient } from 'better-auth/react';
+import { TIMEZONE_COOKIE_NAME } from '@/lib/account-privacy';
 
 const authClient = createAuthClient();
+
+function writeBrowserTimezoneCookie() {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz && tz.length <= 64) {
+      const secure = window.location.protocol === 'https:' ? '; Secure' : '';
+      document.cookie = `${TIMEZONE_COOKIE_NAME}=${encodeURIComponent(tz)}; Path=/; Max-Age=600; SameSite=Lax${secure}`;
+    }
+  } catch {
+    // Fallback to UTC on server when timezone cannot be read.
+  }
+}
 
 const providers = [
   { id: 'google', label: 'Continue with Google' },
@@ -19,6 +32,11 @@ export function SignInForm({ initialError = null }: SignInFormProps) {
   const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(initialError);
   const [pendingProvider, setPendingProvider] = useState<string | null>(null);
+
+  useEffect(() => {
+    // FR-38: Record browser time zone via short-lived cookie so initial sign-up captures it.
+    writeBrowserTimezoneCookie();
+  }, []);
 
   async function signIn(provider: 'google' | 'github' | 'discord') {
     if (!ageConfirmed) return;

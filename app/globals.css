@@ -735,3 +735,12 @@ a.apple-music-badge:hover {
   font-size: 0.95rem;
   color: var(--accent);
 }
+
+.privacy-list {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  color: var(--text-muted);
+}

@@ -1,7 +1,11 @@
 'use client';
 
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/navigation';
+import {
+  HEARTBEAT_INTERVAL_MS,
+  HEARTBEAT_MAX_ACTIVE_SECONDS,
+} from '@/lib/account-privacy';
 import {
   listAllOutboxRecords,
   partitionOutboxForMember,
@@ -41,12 +45,89 @@ export function OfflineSyncBridge({ memberId }: OfflineSyncBridgeProps) {
     getServerOnlineSnapshot,
   );
   const [heldCount, setHeldCount] = useState(0);
+  const lastHeartbeatAtRef = useRef<number | null>(null);
 
   useEffect(() => {
     if ('serviceWorker' in navigator) {
       void navigator.serviceWorker.register('/sw.js').catch(() => undefined);
     }
   }, []);
+
+  // FR-42: Send active-seconds heartbeat every 60s while visible and on page unload via sendBeacon.
+  useEffect(() => {
+    if (document.visibilityState === 'visible') {
+      lastHeartbeatAtRef.current = Date.now();
+    }
+
+    function consumeActiveSeconds(): number {
+      const started = lastHeartbeatAtRef.current;
+      const now = Date.now();
+      if (started === null) {
+        lastHeartbeatAtRef.current =
+          document.visibilityState === 'visible' ? now : null;
+        return 0;
+      }
+      lastHeartbeatAtRef.current =
+        document.visibilityState === 'visible' ? now : null;
+      const elapsed = Math.round((now - started) / 1000);
+      return Math.max(0, Math.min(elapsed, HEARTBEAT_MAX_ACTIVE_SECONDS));
+    }
+
+    async function sendIntervalHeartbeat() {
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      const activeSeconds = consumeActiveSeconds();
+      if (activeSeconds <= 0) return;
+      try {
+        await fetch('/api/sessions/heartbeat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ activeSeconds }),
+          keepalive: true,
+        });
+      } catch {
+        // Non-fatal: ignore transient offline/network drops on heartbeat.
+      }
+    }
+
+    function sendClosingBeacon() {
+      const activeSeconds = consumeActiveSeconds();
+      lastHeartbeatAtRef.current = null;
+      if (!navigator.onLine) return;
+      const payload = JSON.stringify({ activeSeconds, closing: true });
+      if (typeof navigator.sendBeacon === 'function') {
+        const blob = new Blob([payload], { type: 'application/json' });
+        navigator.sendBeacon('/api/sessions/heartbeat', blob);
+      } else {
+        void fetch('/api/sessions/heartbeat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true,
+        }).catch(() => undefined);
+      }
+    }
+
+    function handleVisibilityChange() {
+      if (document.visibilityState === 'visible') {
+        lastHeartbeatAtRef.current = Date.now();
+      } else {
+        sendClosingBeacon();
+      }
+    }
+
+    const intervalId = window.setInterval(() => {
+      void sendIntervalHeartbeat();
+    }, HEARTBEAT_INTERVAL_MS);
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', sendClosingBeacon);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', sendClosingBeacon);
+    };
+  }, [memberId]);
 
   useEffect(() => {
     let cancelled = false;
