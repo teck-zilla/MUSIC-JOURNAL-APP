@@ -547,3 +547,22 @@ a.apple-music-badge:hover {
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+.offline-bar-shell {
+  max-width: 56rem;
+  margin: 0.75rem auto 0;
+  padding: 0 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.offline-banner {
+  padding: 0.65rem 1rem;
+  border-radius: 0.5rem;
+  background-color: #2f2612;
+  border: 1px solid #d4a72c;
+  color: #fff3cd;
+  font-weight: 600;
+  font-size: 0.9rem;
+}

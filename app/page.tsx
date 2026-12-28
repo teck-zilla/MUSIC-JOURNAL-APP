@@ -18,9 +18,14 @@ export default async function HomePage() {
 
   return (
     <>
-      <AppNav activePath="/" displayName={member.displayName} />
+      <AppNav
+        activePath="/"
+        displayName={member.displayName}
+        memberId={member.userId}
+      />
       <main id="main-content" className="page-shell">
         <JournalList
+          memberId={member.userId}
           initialEntries={page.entries}
           initialNextCursor={page.nextCursor}
           timeZone={userRecord?.timezone ?? 'UTC'}

@@ -1,9 +1,11 @@
 import Link from 'next/link';
+import { OfflineSyncBridge } from './offline-sync-bridge';
 import { SignOutButton } from './sign-out-button';
 
 type AppNavProps = {
   activePath: '/' | '/search';
   displayName: string;
+  memberId: string;
 };
 
 const NAV_ITEMS: ReadonlyArray<{ href: '/' | '/search'; label: string }> = [
@@ -11,7 +13,7 @@ const NAV_ITEMS: ReadonlyArray<{ href: '/' | '/search'; label: string }> = [
   { href: '/search', label: 'Search' },
 ];
 
-export function AppNav({ activePath, displayName }: AppNavProps) {
+export function AppNav({ activePath, displayName, memberId }: AppNavProps) {
   return (
     <>
       <a href="#main-content" className="skip-link">
@@ -42,6 +44,7 @@ export function AppNav({ activePath, displayName }: AppNavProps) {
           </div>
         </div>
       </header>
+      <OfflineSyncBridge memberId={memberId} />
     </>
   );
 }
