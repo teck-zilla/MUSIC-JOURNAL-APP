@@ -9,10 +9,14 @@ export default async function SearchPage() {
 
   return (
     <>
-      <AppNav activePath="/search" displayName={member.displayName} />
+      <AppNav
+        activePath="/search"
+        displayName={member.displayName}
+        memberId={member.userId}
+      />
       <main id="main-content" className="page-shell stack">
         <h1>Search</h1>
-        <SearchForm />
+        <SearchForm memberId={member.userId} />
       </main>
     </>
   );

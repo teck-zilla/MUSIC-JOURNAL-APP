@@ -6,12 +6,27 @@ import { useRouter } from 'next/navigation';
 import { wipeClientCaches } from '@/lib/client-cache';
 import {
   CONTEXT_CHIPS,
+  JOURNAL_PAGE_SIZE,
   MOOD_OPTIONS,
   formatUtcForTimezone,
   moodLabelFor,
   type JournalEntryDto,
   type MoodValue,
 } from '@/lib/entry-constants';
+import {
+  listAllOutboxRecords,
+  memberCacheKey,
+  partitionOutboxForMember,
+  putOutboxRecord,
+  readMemberCache,
+  saveMemberCache,
+  type OutboxRecord,
+} from '@/lib/offline-store';
+import {
+  OUTBOX_UPDATED_EVENT,
+  notifyOutboxUpdated,
+  syncMemberOutbox,
+} from '@/lib/offline-sync';
 import { isSafeExternalUrl } from '@/lib/song-display';
 import { JournalModal, type JournalEntryDraft } from './search/journal-modal';
 
@@ -24,6 +39,7 @@ const RATING_FILTERS = [
 ] as const;
 
 type JournalListProps = {
+  memberId: string;
   initialEntries: JournalEntryDto[];
   initialNextCursor: string | null;
   timeZone: string;
@@ -119,13 +135,38 @@ function getServerOnlineSnapshot(): boolean {
   return true;
 }
 
+function outboxRecordToDraft(record: OutboxRecord): JournalEntryDraft {
+  return {
+    clientId: record.clientId,
+    song: {
+      id: record.payload.song.id,
+      title: record.payload.song.title,
+      artist: record.payload.song.artist,
+      album: record.payload.song.album,
+      artworkUrl: record.payload.song.artworkUrl,
+      previewUrl: null,
+      trackViewUrl: record.payload.song.trackViewUrl,
+      source: record.payload.song.source,
+    },
+    rating: record.payload.rating,
+    moods: [...record.payload.moods],
+    context: record.payload.context ?? '',
+    note: record.payload.note ?? '',
+    listenedAt: record.payload.listenedAt,
+  };
+}
+
 export function JournalList({
+  memberId,
   initialEntries,
   initialNextCursor,
   timeZone,
 }: JournalListProps) {
   const router = useRouter();
   const [entries, setEntries] = useState<JournalEntryDto[]>(initialEntries);
+  const [queuedEntries, setQueuedEntries] = useState<OutboxRecord[]>([]);
+  const [editingOutboxRecord, setEditingOutboxRecord] =
+    useState<OutboxRecord | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(
     initialNextCursor,
   );
@@ -154,6 +195,69 @@ export function JournalList({
     minRatingFilter !== null ||
     contextFilter !== null ||
     queryFilter.trim().length > 0;
+
+  // Cache latest 20 unfiltered entries in member-keyed IndexedDB for offline reading (FR-39, FR-40).
+  useEffect(() => {
+    if (hasActiveFilter || !isOnline) return;
+    const cacheKey = memberCacheKey('entries', memberId);
+    void saveMemberCache(
+      cacheKey,
+      memberId,
+      entries.slice(0, JOURNAL_PAGE_SIZE),
+    );
+  }, [entries, hasActiveFilter, isOnline, memberId]);
+
+  // Load own outbox entries and hydrate cached entries when offline.
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadOfflineState() {
+      const records = await listAllOutboxRecords();
+      if (cancelled) return;
+      const { own } = partitionOutboxForMember(records, memberId);
+      setQueuedEntries(own);
+
+      if (!navigator.onLine && initialEntries.length === 0) {
+        const cached = await readMemberCache<JournalEntryDto[]>(
+          memberCacheKey('entries', memberId),
+          memberId,
+        );
+        if (!cancelled && cached && cached.length > 0) {
+          setEntries(cached);
+        }
+      }
+    }
+
+    async function handleOutboxUpdated() {
+      await loadOfflineState();
+      if (cancelled || !navigator.onLine || hasActiveFilter) return;
+      try {
+        const response = await fetch('/api/entries', {
+          headers: { Accept: 'application/json' },
+        });
+        if (response.status === 401) {
+          await wipeClientCaches();
+          router.replace('/signin');
+          router.refresh();
+          return;
+        }
+        const payload: unknown = await response.json();
+        if (!cancelled && response.ok && isEntriesPagePayload(payload)) {
+          setEntries(payload.entries);
+          setNextCursor(payload.nextCursor);
+        }
+      } catch {
+        // Keep current cached entries visible if refresh fails offline.
+      }
+    }
+
+    void loadOfflineState();
+    window.addEventListener(OUTBOX_UPDATED_EVENT, handleOutboxUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(OUTBOX_UPDATED_EVENT, handleOutboxUpdated);
+    };
+  }, [memberId, initialEntries.length, hasActiveFilter, router]);
 
   useEffect(() => {
     if (isFirstFilterRender.current) {
@@ -351,6 +455,41 @@ export function JournalList({
     }
   }
 
+  async function handleSaveOutboxEdit(draft: JournalEntryDraft) {
+    if (!editingOutboxRecord) return;
+    const updatedRecord: OutboxRecord = {
+      ...editingOutboxRecord,
+      status: 'pending',
+      error: null,
+      listenedAt: draft.listenedAt,
+      payload: {
+        song: editingOutboxRecord.payload.song,
+        rating: draft.rating,
+        moods: draft.moods,
+        context: draft.context || null,
+        note: draft.note || null,
+        origin: editingOutboxRecord.payload.origin,
+        listenedAt: draft.listenedAt,
+      },
+    };
+    setEditingOutboxRecord(null);
+    await putOutboxRecord(updatedRecord);
+    setQueuedEntries((prev) =>
+      prev.map((item) =>
+        item.clientId === updatedRecord.clientId ? updatedRecord : item,
+      ),
+    );
+    if (navigator.onLine) {
+      const result = await syncMemberOutbox(memberId);
+      if (result.unauthorized) {
+        router.replace('/signin');
+        router.refresh();
+        return;
+      }
+    }
+    notifyOutboxUpdated();
+  }
+
   function clearFilters() {
     setMoodFilter(null);
     setMinRatingFilter(null);
@@ -518,7 +657,49 @@ export function JournalList({
         </p>
       ) : null}
 
-      {!isLoading && entries.length === 0 ? (
+      {queuedEntries.length > 0 ? (
+        <section className="card stack" aria-label="Queued offline entries">
+          <h2 className="section-subheading">Pending sync</h2>
+          <ul className="song-list">
+            {queuedEntries.map((item) => (
+              <li key={item.clientId} className="song-list-item stack">
+                <div className="song-detail-header">
+                  <div>
+                    <div className="song-title">{item.payload.song.title}</div>
+                    <div className="muted">
+                      {item.payload.song.artist} · {item.payload.rating}★ ·{' '}
+                      {item.payload.moods.map(moodLabelFor).join(', ')}
+                    </div>
+                  </div>
+                  <span
+                    className={`status-pill ${item.status === 'needs_fix' ? 'status-needs_fix' : 'status-saved'}`}
+                  >
+                    {item.status === 'needs_fix'
+                      ? 'Needs fix'
+                      : 'Queued offline'}
+                  </span>
+                </div>
+                {item.error ? (
+                  <p role="alert" className="alert">
+                    {item.error}
+                  </p>
+                ) : null}
+                <div className="row">
+                  <button
+                    type="button"
+                    className="button-secondary"
+                    onClick={() => setEditingOutboxRecord(item)}
+                  >
+                    Edit
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {!isLoading && entries.length === 0 && queuedEntries.length === 0 ? (
         <section className="card stack">
           <p className="muted">
             {hasActiveFilter
@@ -685,6 +866,16 @@ export function JournalList({
           mode="edit"
           onClose={() => setEditingEntry(null)}
           onSave={(draft) => void handleSaveEdit(draft)}
+        />
+      ) : null}
+
+      {editingOutboxRecord ? (
+        <JournalModal
+          song={outboxRecordToDraft(editingOutboxRecord).song}
+          initialDraft={outboxRecordToDraft(editingOutboxRecord)}
+          mode="edit"
+          onClose={() => setEditingOutboxRecord(null)}
+          onSave={(draft) => void handleSaveOutboxEdit(draft)}
         />
       ) : null}
     </div>

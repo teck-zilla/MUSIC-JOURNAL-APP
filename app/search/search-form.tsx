@@ -1,12 +1,31 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+} from 'react';
 import { useRouter } from 'next/navigation';
 import { wipeClientCaches } from '@/lib/client-cache';
 import {
   moodLabelFor,
   type JournalEntryDto,
 } from '@/lib/entry-constants';
+import { searchOfflineCatalogue } from '@/lib/offline-catalogue';
+import {
+  deleteOutboxRecord,
+  listAllOutboxRecords,
+  partitionOutboxForMember,
+  putOutboxRecord,
+  type OutboxRecord,
+} from '@/lib/offline-store';
+import {
+  OUTBOX_UPDATED_EVENT,
+  notifyOutboxUpdated,
+  registerBackgroundSync,
+} from '@/lib/offline-sync';
 import {
   MANUAL_SONG_MAX_LENGTH,
   formatDurationMs,
@@ -40,10 +59,91 @@ type SaveEntryResponse = {
 
 type OptimisticSavedEntry = {
   draft: JournalEntryDraft;
-  status: 'saved' | 'needs_fix' | 'retry';
+  status: 'saved' | 'queued' | 'needs_fix' | 'retry';
   error: string | null;
   entryId: string | null;
 };
+
+type SearchFormProps = {
+  memberId: string;
+};
+
+function subscribeOnlineStatus(callback: () => void): () => void {
+  window.addEventListener('online', callback);
+  window.addEventListener('offline', callback);
+  return () => {
+    window.removeEventListener('online', callback);
+    window.removeEventListener('offline', callback);
+  };
+}
+
+function getClientOnlineSnapshot(): boolean {
+  return navigator.onLine;
+}
+
+function getServerOnlineSnapshot(): boolean {
+  return true;
+}
+
+function toOutboxRecord(
+  memberId: string,
+  draft: JournalEntryDraft,
+  status: 'pending' | 'needs_fix',
+  error: string | null,
+): OutboxRecord {
+  return {
+    clientId: draft.clientId,
+    memberId,
+    status,
+    error,
+    listenedAt: draft.listenedAt,
+    queuedAt: new Date().toISOString(),
+    payload: {
+      song: {
+        id: draft.song.id,
+        title: draft.song.title,
+        artist: draft.song.artist,
+        album: draft.song.album,
+        artworkUrl: draft.song.artworkUrl,
+        trackViewUrl: draft.song.trackViewUrl,
+        source: draft.song.source,
+      },
+      rating: draft.rating,
+      moods: draft.moods,
+      context: draft.context || null,
+      note: draft.note || null,
+      origin: 'SEARCH',
+      listenedAt: draft.listenedAt,
+      saveMs: draft.saveMs,
+    },
+  };
+}
+
+function outboxRecordToSavedItem(record: OutboxRecord): OptimisticSavedEntry {
+  return {
+    draft: {
+      clientId: record.clientId,
+      song: {
+        id: record.payload.song.id,
+        title: record.payload.song.title,
+        artist: record.payload.song.artist,
+        album: record.payload.song.album,
+        artworkUrl: record.payload.song.artworkUrl,
+        previewUrl: null,
+        trackViewUrl: record.payload.song.trackViewUrl,
+        source: record.payload.song.source,
+      },
+      rating: record.payload.rating,
+      moods: [...record.payload.moods],
+      context: record.payload.context ?? '',
+      note: record.payload.note ?? '',
+      listenedAt: record.payload.listenedAt,
+    },
+    status: record.status === 'needs_fix' ? 'needs_fix' : 'queued',
+    error: record.error,
+    entryId: null,
+  };
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -130,8 +230,13 @@ function AppleMusicBadge({
   return <span className="apple-music-badge">Apple Music</span>;
 }
 
-export function SearchForm() {
+export function SearchForm({ memberId }: SearchFormProps) {
   const router = useRouter();
+  const isOnline = useSyncExternalStore(
+    subscribeOnlineStatus,
+    getClientOnlineSnapshot,
+    getServerOnlineSnapshot,
+  );
   const [query, setQuery] = useState('');
   const [songs, setSongs] = useState<SongSearchResult[]>([]);
   const [showingSavedSongs, setShowingSavedSongs] = useState(false);
@@ -232,6 +337,32 @@ export function SearchForm() {
   }, [detailSong]);
 
   useEffect(() => {
+    let cancelled = false;
+
+    async function loadPendingOutbox() {
+      const records = await listAllOutboxRecords();
+      if (cancelled) return;
+      const { own } = partitionOutboxForMember(records, memberId);
+      setSavedEntries((prev) => {
+        const syncedOnly = prev.filter((item) => item.status === 'saved' && item.entryId !== null);
+        const queuedItems = own.map(outboxRecordToSavedItem);
+        const queuedIds = new Set(queuedItems.map((item) => item.draft.clientId));
+        return [
+          ...queuedItems,
+          ...syncedOnly.filter((item) => !queuedIds.has(item.draft.clientId)),
+        ];
+      });
+    }
+
+    void loadPendingOutbox();
+    window.addEventListener(OUTBOX_UPDATED_EVENT, loadPendingOutbox);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(OUTBOX_UPDATED_EVENT, loadPendingOutbox);
+    };
+  }, [memberId]);
+
+  useEffect(() => {
     const trimmed = query.trim();
     if (trimmed.length < MIN_QUERY_LENGTH) return;
 
@@ -239,6 +370,24 @@ export function SearchForm() {
     const timer = window.setTimeout(() => {
       setMessage('Searching...');
       const request = async () => {
+        if (!navigator.onLine) {
+          try {
+            const offlineSongs = await searchOfflineCatalogue(trimmed);
+            if (controller.signal.aborted) return;
+            setSongs(offlineSongs);
+            setShowingSavedSongs(true);
+            setMessage(
+              offlineSongs.length === 0 ? 'No saved songs found.' : null,
+            );
+          } catch {
+            if (controller.signal.aborted) return;
+            setSongs([]);
+            setShowingSavedSongs(true);
+            setMessage('Saved song catalogue could not be loaded.');
+          }
+          return;
+        }
+
         try {
           const response = await fetch(
             `/api/songs/search?q=${encodeURIComponent(trimmed)}`,
@@ -278,9 +427,18 @@ export function SearchForm() {
           setMessage(payload.songs.length === 0 ? 'No songs found.' : null);
         } catch {
           if (controller.signal.aborted) return;
-          setSongs([]);
-          setShowingSavedSongs(false);
-          setMessage('Search could not finish. Please try again.');
+          try {
+            const offlineSongs = await searchOfflineCatalogue(trimmed);
+            setSongs(offlineSongs);
+            setShowingSavedSongs(true);
+            setMessage(
+              offlineSongs.length === 0 ? 'No saved songs found.' : null,
+            );
+          } catch {
+            setSongs([]);
+            setShowingSavedSongs(false);
+            setMessage('Search could not finish. Please try again.');
+          }
         }
       };
 
@@ -291,7 +449,7 @@ export function SearchForm() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [query, router]);
+  }, [query, isOnline, router]);
 
   async function togglePreview(song: SongSearchResult) {
     setAudioError(null);
@@ -421,7 +579,24 @@ export function SearchForm() {
     }
   }
 
-  async function submitJournalEntry(draft: JournalEntryDraft) {
+  async function submitJournalEntry(
+    draft: JournalEntryDraft,
+    includeSaveMs: boolean,
+  ) {
+    if (!navigator.onLine) {
+      await putOutboxRecord(toOutboxRecord(memberId, draft, 'pending', null));
+      await registerBackgroundSync();
+      notifyOutboxUpdated();
+      setSavedEntries((prev) =>
+        prev.map((item) =>
+          item.draft.clientId === draft.clientId
+            ? { ...item, status: 'queued', error: null }
+            : item,
+        ),
+      );
+      return;
+    }
+
     try {
       const response = await fetch('/api/entries', {
         method: 'POST',
@@ -438,7 +613,9 @@ export function SearchForm() {
           note: draft.note || null,
           origin: 'SEARCH',
           listenedAt: draft.listenedAt,
-          saveMs: draft.saveMs,
+          ...(includeSaveMs && draft.saveMs !== undefined
+            ? { saveMs: draft.saveMs }
+            : {}),
         }),
       });
 
@@ -452,6 +629,8 @@ export function SearchForm() {
       const payload: unknown = await response.json();
 
       if (response.ok && isSaveEntryResponse(payload)) {
+        await deleteOutboxRecord(draft.clientId);
+        notifyOutboxUpdated();
         setSavedEntries((prev) =>
           prev.map((item) =>
             item.draft.clientId === draft.clientId
@@ -470,6 +649,18 @@ export function SearchForm() {
       const errorText =
         readError(payload) ?? 'Entry could not be saved right now.';
       const isClientReject = response.status >= 400 && response.status < 500;
+      if (isClientReject) {
+        await putOutboxRecord(
+          toOutboxRecord(memberId, draft, 'needs_fix', errorText),
+        );
+      } else {
+        await putOutboxRecord(
+          toOutboxRecord(memberId, draft, 'pending', null),
+        );
+        await registerBackgroundSync();
+      }
+      notifyOutboxUpdated();
+
       setSavedEntries((prev) =>
         prev.map((item) =>
           item.draft.clientId === draft.clientId
@@ -482,13 +673,17 @@ export function SearchForm() {
         ),
       );
     } catch {
+      await putOutboxRecord(toOutboxRecord(memberId, draft, 'pending', null));
+      await registerBackgroundSync();
+      notifyOutboxUpdated();
       setSavedEntries((prev) =>
         prev.map((item) =>
           item.draft.clientId === draft.clientId
             ? {
                 ...item,
-                status: 'retry',
-                error: 'Connection lost while saving. Tap Retry to send again.',
+                status: 'queued',
+                error:
+                  'Saved on this device. It will sync automatically when you are back online.',
               }
             : item,
         ),
@@ -497,7 +692,8 @@ export function SearchForm() {
   }
 
   function handleSaveJournalDraft(draft: JournalEntryDraft) {
-    // Close the modal at once and show the entry as saved while the idempotent request finishes (FR-19, G2).
+    // Persist to IndexedDB outbox first and close the modal at once so an entry is never lost (FR-19, FR-39, G2).
+    const initialStatus = navigator.onLine ? 'saved' : 'queued';
     setModalSong(null);
     setEditingDraft(null);
     setSavedEntries((prev) => {
@@ -507,13 +703,18 @@ export function SearchForm() {
       if (exists) {
         return prev.map((item) =>
           item.draft.clientId === draft.clientId
-            ? { ...item, draft, status: 'saved', error: null }
+            ? { ...item, draft, status: initialStatus, error: null }
             : item,
         );
       }
-      return [{ draft, status: 'saved', error: null, entryId: null }, ...prev];
+      return [
+        { draft, status: initialStatus, error: null, entryId: null },
+        ...prev,
+      ];
     });
-    void submitJournalEntry(draft);
+    void putOutboxRecord(toOutboxRecord(memberId, draft, 'pending', null)).then(
+      () => submitJournalEntry(draft, navigator.onLine),
+    );
   }
 
   const displayedSongs = [...manualSongs, ...songs];
@@ -522,11 +723,21 @@ export function SearchForm() {
     <section className="stack">
       <div className="stack">
         <label htmlFor="song-search">Song search</label>
+        {!isOnline ? (
+          <p className="muted">
+            Live search and audio previews need an internet connection.
+            Searching the saved offline catalogue instead.
+          </p>
+        ) : null}
         <input
           id="song-search"
           type="search"
           className="field-input"
-          placeholder="Search by song title or artist"
+          placeholder={
+            isOnline
+              ? 'Search by song title or artist'
+              : 'Search saved offline catalogue'
+          }
           value={query}
           onChange={(event) => {
             const nextQuery = event.target.value;
@@ -573,14 +784,16 @@ export function SearchForm() {
                     </div>
                   </div>
                   <span
-                    className={`status-pill status-${item.status}`}
+                    className={`status-pill ${item.status === 'saved' || item.status === 'queued' ? 'status-saved' : `status-${item.status}`}`}
                     aria-live="polite"
                   >
                     {item.status === 'saved'
                       ? 'Saved'
-                      : item.status === 'needs_fix'
-                        ? 'Needs fix'
-                        : 'Save failed'}
+                      : item.status === 'queued'
+                        ? 'Saved (queued offline)'
+                        : item.status === 'needs_fix'
+                          ? 'Needs fix'
+                          : 'Save failed'}
                   </span>
                 </div>
 
@@ -592,7 +805,8 @@ export function SearchForm() {
 
                 {item.status !== 'saved' ? (
                   <div className="row">
-                    {item.status === 'retry' ? (
+                    {item.status === 'retry' ||
+                    (item.status === 'queued' && isOnline) ? (
                       <button
                         type="button"
                         className="button-primary"
@@ -604,7 +818,7 @@ export function SearchForm() {
                                 : entry,
                             ),
                           );
-                          void submitJournalEntry(item.draft);
+                          void submitJournalEntry(item.draft, false);
                         }}
                       >
                         Retry
@@ -692,6 +906,12 @@ export function SearchForm() {
                     <button
                       type="button"
                       className="button-secondary"
+                      disabled={!isOnline}
+                      title={
+                        !isOnline
+                          ? 'Preview playback needs an internet connection.'
+                          : undefined
+                      }
                       aria-pressed={isPlaying}
                       aria-label={
                         isPlaying
@@ -714,7 +934,12 @@ export function SearchForm() {
                   <button
                     type="button"
                     className="button-secondary"
-                    disabled={detailLoadingId === song.id}
+                    disabled={!isOnline || detailLoadingId === song.id}
+                    title={
+                      !isOnline
+                        ? 'Song details need an internet connection.'
+                        : undefined
+                    }
                     onClick={() => void openDetails(song.id)}
                   >
                     {detailLoadingId === song.id ? 'Loading...' : 'Details'}
@@ -729,8 +954,9 @@ export function SearchForm() {
       <section className="card stack" aria-labelledby="manual-song-heading">
         <h2 id="manual-song-heading">Add it yourself</h2>
         <p className="muted">
-          Can&apos;t find a song? Add it by hand. Manual songs are visible only
-          to you and have no preview audio.
+          {isOnline
+            ? "Can't find a song? Add it by hand. Manual songs are visible only to you and have no preview audio."
+            : 'Adding a manual song needs an internet connection.'}
         </p>
 
         <form className="stack" onSubmit={(event) => void handleManualAdd(event)}>
@@ -741,6 +967,7 @@ export function SearchForm() {
               type="text"
               className="field-input"
               required
+              disabled={!isOnline}
               maxLength={MANUAL_SONG_MAX_LENGTH}
               value={manualTitle}
               onChange={(event) => setManualTitle(event.target.value)}
@@ -754,6 +981,7 @@ export function SearchForm() {
               type="text"
               className="field-input"
               required
+              disabled={!isOnline}
               maxLength={MANUAL_SONG_MAX_LENGTH}
               value={manualArtist}
               onChange={(event) => setManualArtist(event.target.value)}
@@ -765,6 +993,7 @@ export function SearchForm() {
               type="submit"
               className="button-primary"
               disabled={
+                !isOnline ||
                 manualSubmitting ||
                 manualTitle.trim().length === 0 ||
                 manualArtist.trim().length === 0
