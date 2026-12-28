@@ -4,6 +4,7 @@ import { prisma } from '@/lib/db';
 import { requireServerSession } from '@/lib/session';
 import { AppNav } from '../app-nav';
 import { DevicesPanel } from './devices-panel';
+import { SettingsPanels } from './settings-panels';
 
 export const dynamic = 'force-dynamic';
 
@@ -55,6 +56,7 @@ export default async function SettingsPage() {
           initialHasPin={existingCode !== null}
           timeZone={userRecord?.timezone ?? 'UTC'}
         />
+        <SettingsPanels initialTimezone={userRecord?.timezone ?? 'UTC'} />
       </main>
     </>
   );

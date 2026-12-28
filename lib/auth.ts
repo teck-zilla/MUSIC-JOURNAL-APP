@@ -3,6 +3,10 @@ import { prismaAdapter } from 'better-auth/adapters/prisma';
 import { nextCookies } from 'better-auth/next-js';
 import { Platform, type Prisma, type PrismaClient } from '@prisma/client';
 import {
+  resolveInitialTimezoneFromCookie,
+  TIMEZONE_COOKIE_NAME,
+} from '@/lib/account-privacy';
+import {
   DEVICE_COOKIE_MAX_AGE_SECONDS,
   DEVICE_COOKIE_NAME,
   buildTrustedOrigins,
@@ -138,10 +142,17 @@ function buildAuthInstance(db: PrismaLike) {
     databaseHooks: {
       user: {
         create: {
-          before: async (user) => {
+          before: async (user, ctx) => {
+            const cookieHeader =
+              ctx?.headers?.get('cookie') ??
+              ctx?.request?.headers.get('cookie');
+            const initialTimezone = resolveInitialTimezoneFromCookie(
+              readCookie(cookieHeader, TIMEZONE_COOKIE_NAME),
+            );
             return {
               data: {
                 displayName: normalizeDisplayName(user.name),
+                timezone: initialTimezone,
                 image: null,
                 ageConfirmedAt: new Date(),
               },
