@@ -4,6 +4,10 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { wipeClientCaches } from '@/lib/client-cache';
 import {
+  moodLabelFor,
+  type JournalEntryDto,
+} from '@/lib/entry-constants';
+import {
   MANUAL_SONG_MAX_LENGTH,
   formatDurationMs,
   isSafeExternalUrl,
@@ -11,6 +15,7 @@ import {
   type SongDetail,
   type SongSearchResult,
 } from '@/lib/song-display';
+import { JournalModal, type JournalEntryDraft } from './journal-modal';
 
 const DEBOUNCE_MS = 300;
 const MIN_QUERY_LENGTH = 2;
@@ -27,6 +32,17 @@ type SongDetailResponse = {
 
 type ManualSongResponse = {
   song: SongSearchResult;
+};
+
+type SaveEntryResponse = {
+  entry: JournalEntryDto;
+};
+
+type OptimisticSavedEntry = {
+  draft: JournalEntryDraft;
+  status: 'saved' | 'needs_fix' | 'retry';
+  error: string | null;
+  entryId: string | null;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -76,6 +92,15 @@ function isManualSongResponse(value: unknown): value is ManualSongResponse {
   return isRecord(value) && isSong(value.song);
 }
 
+function isSaveEntryResponse(value: unknown): value is SaveEntryResponse {
+  return (
+    isRecord(value) &&
+    isRecord(value.entry) &&
+    typeof value.entry.id === 'string' &&
+    typeof value.entry.clientId === 'string'
+  );
+}
+
 function readError(value: unknown): string | null {
   if (!isRecord(value) || !('error' in value)) return null;
   const error: unknown = value.error;
@@ -122,6 +147,11 @@ export function SearchForm() {
   const [manualSubmitting, setManualSubmitting] = useState(false);
   const [manualError, setManualError] = useState<string | null>(null);
   const [manualNotice, setManualNotice] = useState<string | null>(null);
+  const [modalSong, setModalSong] = useState<SongSearchResult | null>(null);
+  const [editingDraft, setEditingDraft] = useState<JournalEntryDraft | null>(
+    null,
+  );
+  const [savedEntries, setSavedEntries] = useState<OptimisticSavedEntry[]>([]);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const playTrackRef = useRef<{
@@ -391,6 +421,101 @@ export function SearchForm() {
     }
   }
 
+  async function submitJournalEntry(draft: JournalEntryDraft) {
+    try {
+      const response = await fetch('/api/entries', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          clientId: draft.clientId,
+          songId: draft.song.id,
+          rating: draft.rating,
+          moods: draft.moods,
+          context: draft.context || null,
+          note: draft.note || null,
+          origin: 'SEARCH',
+          listenedAt: draft.listenedAt,
+          saveMs: draft.saveMs,
+        }),
+      });
+
+      if (response.status === 401) {
+        await wipeClientCaches();
+        router.replace('/signin');
+        router.refresh();
+        return;
+      }
+
+      const payload: unknown = await response.json();
+
+      if (response.ok && isSaveEntryResponse(payload)) {
+        setSavedEntries((prev) =>
+          prev.map((item) =>
+            item.draft.clientId === draft.clientId
+              ? {
+                  ...item,
+                  status: 'saved',
+                  error: null,
+                  entryId: payload.entry.id,
+                }
+              : item,
+          ),
+        );
+        return;
+      }
+
+      const errorText =
+        readError(payload) ?? 'Entry could not be saved right now.';
+      const isClientReject = response.status >= 400 && response.status < 500;
+      setSavedEntries((prev) =>
+        prev.map((item) =>
+          item.draft.clientId === draft.clientId
+            ? {
+                ...item,
+                status: isClientReject ? 'needs_fix' : 'retry',
+                error: errorText,
+              }
+            : item,
+        ),
+      );
+    } catch {
+      setSavedEntries((prev) =>
+        prev.map((item) =>
+          item.draft.clientId === draft.clientId
+            ? {
+                ...item,
+                status: 'retry',
+                error: 'Connection lost while saving. Tap Retry to send again.',
+              }
+            : item,
+        ),
+      );
+    }
+  }
+
+  function handleSaveJournalDraft(draft: JournalEntryDraft) {
+    // Close the modal at once and show the entry as saved while the idempotent request finishes (FR-19, G2).
+    setModalSong(null);
+    setEditingDraft(null);
+    setSavedEntries((prev) => {
+      const exists = prev.some(
+        (item) => item.draft.clientId === draft.clientId,
+      );
+      if (exists) {
+        return prev.map((item) =>
+          item.draft.clientId === draft.clientId
+            ? { ...item, draft, status: 'saved', error: null }
+            : item,
+        );
+      }
+      return [{ draft, status: 'saved', error: null, entryId: null }, ...prev];
+    });
+    void submitJournalEntry(draft);
+  }
+
   const displayedSongs = [...manualSongs, ...songs];
 
   return (
@@ -433,6 +558,76 @@ export function SearchForm() {
         </p>
       ) : null}
 
+      {savedEntries.length > 0 ? (
+        <section className="card stack" aria-label="Recently saved entries">
+          <h2 className="section-subheading">Recently saved</h2>
+          <ul className="song-list">
+            {savedEntries.map((item) => (
+              <li key={item.draft.clientId} className="song-list-item stack">
+                <div className="song-detail-header">
+                  <div>
+                    <div className="song-title">{item.draft.song.title}</div>
+                    <div className="muted">
+                      {item.draft.song.artist} · {item.draft.rating}★ ·{' '}
+                      {item.draft.moods.map(moodLabelFor).join(', ')}
+                    </div>
+                  </div>
+                  <span
+                    className={`status-pill status-${item.status}`}
+                    aria-live="polite"
+                  >
+                    {item.status === 'saved'
+                      ? 'Saved'
+                      : item.status === 'needs_fix'
+                        ? 'Needs fix'
+                        : 'Save failed'}
+                  </span>
+                </div>
+
+                {item.error ? (
+                  <p role="alert" className="alert">
+                    {item.error}
+                  </p>
+                ) : null}
+
+                {item.status !== 'saved' ? (
+                  <div className="row">
+                    {item.status === 'retry' ? (
+                      <button
+                        type="button"
+                        className="button-primary"
+                        onClick={() => {
+                          setSavedEntries((prev) =>
+                            prev.map((entry) =>
+                              entry.draft.clientId === item.draft.clientId
+                                ? { ...entry, status: 'saved', error: null }
+                                : entry,
+                            ),
+                          );
+                          void submitJournalEntry(item.draft);
+                        }}
+                      >
+                        Retry
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="button-secondary"
+                      onClick={() => {
+                        setModalSong(item.draft.song);
+                        setEditingDraft(item.draft);
+                      }}
+                    >
+                      Edit
+                    </button>
+                  </div>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
       <ul className="song-list">
         {displayedSongs.map((song) => {
           const isPlaying = playingSongId === song.id;
@@ -443,7 +638,14 @@ export function SearchForm() {
             (hasArt || hasPreview || isSafeExternalUrl(song.trackViewUrl));
 
           return (
-            <li key={song.id} className="song-list-item song-card">
+            <li
+              key={song.id}
+              className="song-list-item song-card song-card-clickable"
+              onClick={() => {
+                setEditingDraft(null);
+                setModalSong(song);
+              }}
+            >
               {hasArt && song.artworkUrl ? (
                 // Apple Search API terms prohibit rehosting/proxying artwork; load 100 px art directly and lazily (FR-12, PRD 7.7).
                 // eslint-disable-next-line @next/next/no-img-element
@@ -471,11 +673,25 @@ export function SearchForm() {
                   ) : null}
                 </div>
 
-                <div className="song-actions">
+                <div
+                  className="song-actions"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    className="button-primary"
+                    onClick={() => {
+                      setEditingDraft(null);
+                      setModalSong(song);
+                    }}
+                  >
+                    Log entry
+                  </button>
+
                   {hasPreview ? (
                     <button
                       type="button"
-                      className="button-primary"
+                      className="button-secondary"
                       aria-pressed={isPlaying}
                       aria-label={
                         isPlaying
@@ -571,6 +787,18 @@ export function SearchForm() {
         </form>
       </section>
 
+      {modalSong ? (
+        <JournalModal
+          song={modalSong}
+          initialDraft={editingDraft}
+          onClose={() => {
+            setModalSong(null);
+            setEditingDraft(null);
+          }}
+          onSave={handleSaveJournalDraft}
+        />
+      ) : null}
+
       {detailSong ? (
         <div
           className="song-detail-backdrop"
@@ -645,10 +873,23 @@ export function SearchForm() {
             </div>
 
             <div className="song-actions">
+              <button
+                type="button"
+                className="button-primary"
+                onClick={() => {
+                  const target = detailSong;
+                  setDetailSong(null);
+                  setEditingDraft(null);
+                  setModalSong(target);
+                }}
+              >
+                Log entry
+              </button>
+
               {isSafeExternalUrl(detailSong.previewUrl) ? (
                 <button
                   type="button"
-                  className="button-primary"
+                  className="button-secondary"
                   aria-pressed={playingSongId === detailSong.id}
                   onClick={() => void togglePreview(detailSong)}
                 >
