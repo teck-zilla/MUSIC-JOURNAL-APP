@@ -585,3 +585,25 @@ a.apple-music-badge:hover {
   letter-spacing: 0.12em;
   color: var(--accent);
 }
+
+.demo-notice {
+  margin: 0;
+  padding: 0.65rem 0.85rem;
+  border-radius: 0.5rem;
+  background-color: #1c2633;
+  border: 1px solid #6b9bd2;
+  color: #e6f0ff;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.demo-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.35rem 0.75rem;
+  border-radius: 999px;
+  background-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 700;
+  font-size: 0.875rem;
+}
