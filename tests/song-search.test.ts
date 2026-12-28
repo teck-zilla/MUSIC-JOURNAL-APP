@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ITUNES_RESULT_LIMIT,
+  formatDurationMs,
+  isSafeExternalUrl,
   parseItunesResponse,
   queryKeyFor,
   searchQuerySchema,
+  songIdParamsSchema,
   startOfUtcDay,
+  toArtworkUrl600,
 } from '../lib/song-search';
 
 function itunesPayload(count: number) {
@@ -120,5 +124,24 @@ describe('song search helpers', () => {
     expect(
       startOfUtcDay(new Date('2026-11-24T23:59:59.000Z')).toISOString(),
     ).toBe('2026-11-24T00:00:00.000Z');
+  });
+
+  it('validates song detail route params and builds 600px detail art URLs (FR-12)', () => {
+    expect(songIdParamsSchema.safeParse({ id: 'ck_song_123' }).success).toBe(true);
+    expect(songIdParamsSchema.safeParse({ id: '   ' }).success).toBe(false);
+
+    expect(
+      toArtworkUrl600('https://is1-ssl.mzstatic.com/image/thumb/Music/v4/100x100bb.jpg'),
+    ).toBe('https://is1-ssl.mzstatic.com/image/thumb/Music/v4/600x600bb.jpg');
+    expect(toArtworkUrl600(null)).toBeNull();
+    expect(toArtworkUrl600('javascript:alert(1)')).toBeNull();
+
+    expect(isSafeExternalUrl('https://music.apple.com/us/album/id123')).toBe(true);
+    expect(isSafeExternalUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeExternalUrl(null)).toBe(false);
+
+    expect(formatDurationMs(210000)).toBe('3:30');
+    expect(formatDurationMs(65000)).toBe('1:05');
+    expect(formatDurationMs(null)).toBeNull();
   });
 });

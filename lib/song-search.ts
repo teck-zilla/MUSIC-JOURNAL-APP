@@ -1,6 +1,21 @@
 import { createHash } from 'node:crypto';
 import type { Song, SongSource } from '@prisma/client';
 import { z } from 'zod';
+import {
+  formatDurationMs,
+  isSafeExternalUrl,
+  toArtworkUrl600,
+  type SongDetail,
+  type SongSearchResult,
+} from './song-display';
+
+export {
+  formatDurationMs,
+  isSafeExternalUrl,
+  toArtworkUrl600,
+  type SongDetail,
+  type SongSearchResult,
+};
 
 export const SEARCH_DEBOUNCE_MS = 300;
 export const SEARCH_MIN_QUERY_LENGTH = 2;
@@ -13,6 +28,10 @@ export const ITUNES_CALL_EVENT = 'ITUNES_CALL';
 
 export const searchQuerySchema = z.object({
   q: z.string().trim().min(SEARCH_MIN_QUERY_LENGTH),
+});
+
+export const songIdParamsSchema = z.object({
+  id: z.string().trim().min(1).max(64),
 });
 
 const optionalUrlSchema = z.preprocess(
@@ -47,17 +66,6 @@ export type SongCandidate = {
   genre: string | null;
   releaseYear: number | null;
   durationMs: number | null;
-  artworkUrl: string | null;
-  previewUrl: string | null;
-  trackViewUrl: string | null;
-  source: SongSource;
-};
-
-export type SongSearchResult = {
-  id: string;
-  title: string;
-  artist: string;
-  album: string | null;
   artworkUrl: string | null;
   previewUrl: string | null;
   trackViewUrl: string | null;
@@ -147,4 +155,21 @@ export function toSongResults(songs: Song[]): SongSearchResult[] {
     trackViewUrl: song.trackViewUrl,
     source: song.source,
   }));
+}
+
+export function toSongDetail(song: Song): SongDetail {
+  return {
+    id: song.id,
+    title: song.title,
+    artist: song.artist,
+    album: song.album,
+    artworkUrl: song.artworkUrl,
+    previewUrl: song.previewUrl,
+    trackViewUrl: song.trackViewUrl,
+    source: song.source,
+    genre: song.genre,
+    releaseYear: song.releaseYear,
+    durationMs: song.durationMs,
+    artworkUrl600: toArtworkUrl600(song.artworkUrl),
+  };
 }
