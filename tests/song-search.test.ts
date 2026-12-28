@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ITUNES_RESULT_LIMIT,
+  MANUAL_SONG_MAX_LENGTH,
+  createManualSongSchema,
   formatDurationMs,
   isSafeExternalUrl,
   parseItunesResponse,
@@ -143,5 +145,41 @@ describe('song search helpers', () => {
     expect(formatDurationMs(210000)).toBe('3:30');
     expect(formatDurationMs(65000)).toBe('1:05');
     expect(formatDurationMs(null)).toBeNull();
+  });
+
+  it('validates manual song title and artist strictly up to 200 characters (FR-14)', () => {
+    expect(
+      createManualSongSchema.parse({
+        title: '  Lagos Nights  ',
+        artist: '  Indie Collective  ',
+      }),
+    ).toEqual({ title: 'Lagos Nights', artist: 'Indie Collective' });
+
+    expect(
+      createManualSongSchema.safeParse({ title: '   ', artist: 'Artist' })
+        .success,
+    ).toBe(false);
+
+    expect(
+      createManualSongSchema.safeParse({
+        title: 'a'.repeat(MANUAL_SONG_MAX_LENGTH + 1),
+        artist: 'Artist',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      createManualSongSchema.safeParse({
+        title: 'Song',
+        artist: 'a'.repeat(MANUAL_SONG_MAX_LENGTH + 1),
+      }).success,
+    ).toBe(false);
+
+    expect(
+      createManualSongSchema.safeParse({
+        title: 'Song',
+        artist: 'Artist',
+        createdByUserId: 'spoofed',
+      }).success,
+    ).toBe(false);
   });
 });

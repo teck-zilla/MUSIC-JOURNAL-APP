@@ -1,6 +1,7 @@
 export type SongSourceValue = 'ITUNES' | 'OFFLINE_SEED' | 'MANUAL';
 
 export const MIN_PREVIEW_PLAY_MS = 5000;
+export const MANUAL_SONG_MAX_LENGTH = 200;
 
 export function shouldRecordPreviewPlay(playedMs: number): boolean {
   return Number.isFinite(playedMs) && playedMs >= MIN_PREVIEW_PLAY_MS;
