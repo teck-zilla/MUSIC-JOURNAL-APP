@@ -64,6 +64,7 @@ export type JournalEntryDto = {
   listenedAt: string;
   createdAt: string;
   updatedAt: string;
+  shared: boolean;
   song: JournalEntrySongSummary;
 };
 

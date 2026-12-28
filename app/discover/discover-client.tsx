@@ -376,6 +376,23 @@ export function DiscoverClient({
       }
 
       if (response.ok) {
+        const createdBody: unknown = await response.json().catch(() => null);
+        const createdEntryId =
+          isRecord(createdBody) &&
+          isRecord(createdBody.entry) &&
+          typeof createdBody.entry.id === 'string'
+            ? createdBody.entry.id
+            : null;
+        if (draft.shared && createdEntryId) {
+          await fetch('/api/community/shares', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            body: JSON.stringify({ entryId: createdEntryId }),
+          }).catch(() => null);
+        }
         await deleteOutboxRecord(draft.clientId);
         // FR-28: Remove already-journaled song from Discover immediately.
         setData((prev) => ({
@@ -601,6 +618,7 @@ export function DiscoverClient({
       {modalSong ? (
         <JournalModal
           song={modalSong}
+          shareDisabled={!isOnline}
           onClose={() => setModalSong(null)}
           onSave={(draft) => void handleLogFromDiscover(draft)}
         />

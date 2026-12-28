@@ -131,6 +131,7 @@ export function normalizeOptionalText(
 }
 
 type EntryWithSong = JournalEntry & {
+  share?: { id: string } | null;
   song: Pick<
     Song,
     'id' | 'title' | 'artist' | 'album' | 'artworkUrl' | 'trackViewUrl' | 'source'
@@ -150,6 +151,7 @@ export function toJournalEntryDto(entry: EntryWithSong): JournalEntryDto {
     listenedAt: entry.listenedAt.toISOString(),
     createdAt: entry.createdAt.toISOString(),
     updatedAt: entry.updatedAt.toISOString(),
+    shared: Boolean(entry.share),
     song: {
       id: entry.song.id,
       title: entry.song.title,

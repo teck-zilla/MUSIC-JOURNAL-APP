@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
+import { SHARE_PRIVACY_LINE } from '@/lib/community';
 import {
   CONTEXT_CHIPS,
   MAX_CONTEXT_LENGTH,
@@ -24,6 +25,7 @@ export type JournalEntryDraft = {
   context: string;
   note: string;
   listenedAt: string;
+  shared?: boolean;
   saveMs?: number;
 };
 
@@ -31,6 +33,7 @@ type JournalModalProps = {
   song: SongSearchResult;
   initialDraft?: JournalEntryDraft | null;
   mode?: 'create' | 'edit';
+  shareDisabled?: boolean;
   onClose: () => void;
   onSave: (draft: JournalEntryDraft) => void;
 };
@@ -54,6 +57,7 @@ export function JournalModal({
   song,
   initialDraft = null,
   mode = 'create',
+  shareDisabled = false,
   onClose,
   onSave,
 }: JournalModalProps) {
@@ -61,6 +65,7 @@ export function JournalModal({
   const [moods, setMoods] = useState<MoodValue[]>(initialDraft?.moods ?? []);
   const [context, setContext] = useState<string>(initialDraft?.context ?? '');
   const [note, setNote] = useState<string>(initialDraft?.note ?? '');
+  const [shared, setShared] = useState<boolean>(initialDraft?.shared ?? false);
   const [listenedAtInput, setListenedAtInput] = useState<string>(() =>
     toLocalDateTimeInputValue(
       initialDraft ? new Date(initialDraft.listenedAt) : new Date(),
@@ -147,6 +152,7 @@ export function JournalModal({
       context: trimmedContext,
       note: trimmedNote,
       listenedAt: isoListenedAt,
+      shared,
       saveMs,
     });
   }
@@ -309,6 +315,28 @@ export function JournalModal({
               value={listenedAtInput}
               onChange={(event) => setListenedAtInput(event.target.value)}
             />
+          </div>
+
+          {/* Community group share toggle — off by default (FR-35) */}
+          <div className="share-toggle-box">
+            <label className="row" htmlFor="journal-share-toggle">
+              <input
+                id="journal-share-toggle"
+                type="checkbox"
+                checked={shared}
+                disabled={shareDisabled}
+                onChange={(event) => setShared(event.target.checked)}
+              />
+              <span className="field-label">
+                Share with Music Story Community
+              </span>
+            </label>
+            <p className="muted">{SHARE_PRIVACY_LINE}</p>
+            {shareDisabled ? (
+              <p className="muted">
+                Offline. Sharing is available when you are back online.
+              </p>
+            ) : null}
           </div>
 
           {validationError ? (

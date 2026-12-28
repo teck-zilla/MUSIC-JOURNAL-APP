@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/navigation';
 import { wipeClientCaches } from '@/lib/client-cache';
+import { SHARE_PRIVACY_LINE } from '@/lib/community';
 import {
   CONTEXT_CHIPS,
   JOURNAL_PAGE_SIZE,
@@ -96,6 +97,7 @@ function entryToDraft(entry: JournalEntryDto): JournalEntryDraft {
     context: entry.context ?? '',
     note: entry.note ?? '',
     listenedAt: entry.listenedAt,
+    shared: entry.shared,
   };
 }
 
@@ -374,6 +376,8 @@ export function JournalList({
   async function handleSaveEdit(draft: JournalEntryDraft) {
     if (!editingEntry) return;
     const entryId = editingEntry.id;
+    const previousShared = editingEntry.shared;
+    const nextShared = Boolean(draft.shared);
     setEditingEntry(null);
     setBusyEntryId(entryId);
     setError(null);
@@ -408,9 +412,32 @@ export function JournalList({
         return;
       }
 
+      let finalEntry = payload.entry;
+      if (nextShared !== previousShared) {
+        const shareRes = await fetch('/api/community/shares', {
+          method: nextShared ? 'POST' : 'DELETE',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({ entryId }),
+        });
+        if (shareRes.status === 401) {
+          await wipeClientCaches();
+          router.replace('/signin');
+          router.refresh();
+          return;
+        }
+        if (shareRes.ok) {
+          finalEntry = { ...finalEntry, shared: nextShared };
+        } else {
+          setError('Entry updated, but sharing status could not be changed.');
+        }
+      }
+
       setEntries((prev) =>
         prev
-          .map((item) => (item.id === entryId ? payload.entry : item))
+          .map((item) => (item.id === entryId ? finalEntry : item))
           .sort((a, b) => {
             const diff =
               new Date(b.listenedAt).getTime() -
@@ -421,6 +448,47 @@ export function JournalList({
       setBusyEntryId(null);
     } catch {
       setError('Could not update journal entry.');
+      setBusyEntryId(null);
+    }
+  }
+
+  async function handleToggleShare(entry: JournalEntryDto, nextShared: boolean) {
+    if (!isOnline) return;
+    setBusyEntryId(entry.id);
+    setError(null);
+
+    try {
+      const response = await fetch('/api/community/shares', {
+        method: nextShared ? 'POST' : 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ entryId: entry.id }),
+      });
+
+      if (response.status === 401) {
+        await wipeClientCaches();
+        router.replace('/signin');
+        router.refresh();
+        return;
+      }
+
+      const payload: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        setError(readError(payload) ?? 'Could not update sharing status.');
+        setBusyEntryId(null);
+        return;
+      }
+
+      setEntries((prev) =>
+        prev.map((item) =>
+          item.id === entry.id ? { ...item, shared: nextShared } : item,
+        ),
+      );
+      setBusyEntryId(null);
+    } catch {
+      setError('Could not update sharing status.');
       setBusyEntryId(null);
     }
   }
@@ -811,6 +879,28 @@ export function JournalList({
 
                 {entry.note ? <p className="entry-note">{entry.note}</p> : null}
 
+                {/* Per-entry sharing toggle (FR-35) */}
+                <div className="share-toggle-box">
+                  <label
+                    className="row"
+                    htmlFor={`share-entry-${entry.id}`}
+                  >
+                    <input
+                      id={`share-entry-${entry.id}`}
+                      type="checkbox"
+                      checked={entry.shared}
+                      disabled={!isOnline || isBusy}
+                      onChange={(event) =>
+                        void handleToggleShare(entry, event.target.checked)
+                      }
+                    />
+                    <span className="field-label">
+                      Share with Music Story Community
+                    </span>
+                  </label>
+                  <p className="muted">{SHARE_PRIVACY_LINE}</p>
+                </div>
+
                 <div className="song-actions">
                   {showAppleBadge &&
                   isSafeExternalUrl(entry.song.trackViewUrl) &&
@@ -894,6 +984,7 @@ export function JournalList({
           song={entryToDraft(editingEntry).song}
           initialDraft={entryToDraft(editingEntry)}
           mode="edit"
+          shareDisabled={!isOnline}
           onClose={() => setEditingEntry(null)}
           onSave={(draft) => void handleSaveEdit(draft)}
         />
@@ -904,6 +995,7 @@ export function JournalList({
           song={outboxRecordToDraft(editingOutboxRecord).song}
           initialDraft={outboxRecordToDraft(editingOutboxRecord)}
           mode="edit"
+          shareDisabled
           onClose={() => setEditingOutboxRecord(null)}
           onSave={(draft) => void handleSaveOutboxEdit(draft)}
         />
