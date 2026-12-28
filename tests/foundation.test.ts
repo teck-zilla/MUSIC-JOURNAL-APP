@@ -7,6 +7,7 @@ const validEnv = {
   DIRECT_URL: 'postgresql://user:pass@localhost:5432/db',
   BETTER_AUTH_SECRET: 'secret',
   BETTER_AUTH_URL: 'http://localhost:3000',
+  CODE_PEPPER: 'pepper',
   GOOGLE_CLIENT_ID: 'google-id',
   GOOGLE_CLIENT_SECRET: 'google-secret',
   GITHUB_CLIENT_ID: 'github-id',

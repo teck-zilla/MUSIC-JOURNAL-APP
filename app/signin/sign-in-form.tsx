@@ -11,9 +11,13 @@ const providers = [
   { id: 'discord', label: 'Continue with Discord' },
 ] as const;
 
-export function SignInForm() {
+type SignInFormProps = {
+  initialError?: string | null;
+};
+
+export function SignInForm({ initialError = null }: SignInFormProps) {
   const [ageConfirmed, setAgeConfirmed] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError);
   const [pendingProvider, setPendingProvider] = useState<string | null>(null);
 
   async function signIn(provider: 'google' | 'github' | 'discord') {
@@ -21,10 +25,15 @@ export function SignInForm() {
     setError(null);
     setPendingProvider(provider);
     try {
-      await authClient.signIn.social({
+      const result = await authClient.signIn.social({
         provider,
         callbackURL: '/',
+        errorCallbackURL: '/signin',
       });
+      if (result.error || !result.data?.url) {
+        setError('Sign in could not start. Please try again.');
+        setPendingProvider(null);
+      }
     } catch {
       setError('Sign in could not start. Please try again.');
       setPendingProvider(null);
@@ -32,21 +41,22 @@ export function SignInForm() {
   }
 
   return (
-    <div>
-      <label>
+    <div className="stack">
+      <label className="row">
         <input
           type="checkbox"
           checked={ageConfirmed}
           onChange={(event) => setAgeConfirmed(event.target.checked)}
-        />{' '}
-        I am 13 or older
+        />
+        <span>I am 13 or older</span>
       </label>
 
-      <div>
+      <div className="row">
         {providers.map((provider) => (
           <button
             key={provider.id}
             type="button"
+            className="button-primary"
             disabled={!ageConfirmed || pendingProvider !== null}
             onClick={() => void signIn(provider.id)}
           >
@@ -55,7 +65,11 @@ export function SignInForm() {
         ))}
       </div>
 
-      {error ? <p role="alert">{error}</p> : null}
+      {error ? (
+        <p role="alert" className="alert">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }

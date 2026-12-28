@@ -1,15 +1,21 @@
 import { betterAuth, type BetterAuthOptions } from 'better-auth';
 import { prismaAdapter } from 'better-auth/adapters/prisma';
 import { nextCookies } from 'better-auth/next-js';
-import { createHmac } from 'node:crypto';
 import { Platform } from '@prisma/client';
+import {
+  DEVICE_COOKIE_MAX_AGE_SECONDS,
+  DEVICE_COOKIE_NAME,
+  buildTrustedOrigins,
+  hashIpAddress,
+  normalizeDisplayName,
+  readCookie,
+} from '@/lib/auth-helpers';
 import { getEnv } from '@/lib/env';
 import { prisma } from '@/lib/db';
 
 type SocialProviders = NonNullable<BetterAuthOptions['socialProviders']>;
 
 const PLATFORM_VALUES = Object.values(Platform);
-const DEVICE_COOKIE = 'ms_device';
 const DEFAULT_GROUP_NAME = 'Music Story Community';
 
 function buildSocialProviders(env: ReturnType<typeof getEnv>): SocialProviders {
@@ -20,27 +26,12 @@ function buildSocialProviders(env: ReturnType<typeof getEnv>): SocialProviders {
   };
 }
 
-function hashIp(ip: string | null | undefined): string | null {
-  if (!ip) return null;
-  const pepper = process.env.CODE_PEPPER ?? getEnv().BETTER_AUTH_SECRET;
-  return createHmac('sha256', pepper).update(ip).digest('hex');
-}
-
-function readCookie(header: string | null | undefined, name: string): string | undefined {
-  if (!header) return undefined;
-  for (const part of header.split(';')) {
-    const [rawKey, ...rest] = part.trim().split('=');
-    if (rawKey === name) return decodeURIComponent(rest.join('='));
-  }
-  return undefined;
-}
-
 async function ensureDeviceForSession(
   userId: string,
   cookieHeader: string | null | undefined,
   userAgent: string | null | undefined,
-) {
-  const cookieValue = readCookie(cookieHeader, DEVICE_COOKIE);
+): Promise<{ deviceId: string; isNew: boolean }> {
+  const cookieValue = readCookie(cookieHeader, DEVICE_COOKIE_NAME);
   if (cookieValue) {
     const existing = await prisma.device.findFirst({
       where: { id: cookieValue, userId, revokedAt: null },
@@ -48,7 +39,7 @@ async function ensureDeviceForSession(
     });
     if (existing) {
       await prisma.device.update({ where: { id: existing.id }, data: { lastSeenAt: new Date() } });
-      return existing.id;
+      return { deviceId: existing.id, isNew: false };
     }
   }
 
@@ -56,11 +47,11 @@ async function ensureDeviceForSession(
     data: {
       userId,
       label: 'Device',
-      userAgent: userAgent?.slice(0, 300),
+      userAgent: userAgent?.slice(0, 300) ?? null,
     },
     select: { id: true },
   });
-  return device.id;
+  return { deviceId: device.id, isNew: true };
 }
 
 async function ensureFirstSignInData(userId: string) {
@@ -96,20 +87,35 @@ export function getAuth() {
   if (cachedAuth) return cachedAuth;
 
   const env = getEnv();
+  const useSecureCookies = env.BETTER_AUTH_URL.startsWith('https://');
   const auth = betterAuth({
     appName: 'Music Story',
     baseURL: env.BETTER_AUTH_URL,
+    trustedOrigins: buildTrustedOrigins(env.BETTER_AUTH_URL, process.env.NODE_ENV),
     secret: env.BETTER_AUTH_SECRET,
     database: prismaAdapter(prisma, {
       provider: 'postgresql',
     }),
     socialProviders: buildSocialProviders(env),
+    // Declare PRD 7.3 extra columns so Better Auth's adapter persists them instead of stripping them.
+    user: {
+      additionalFields: {
+        displayName: { type: 'string', required: false, defaultValue: '' },
+        timezone: { type: 'string', required: false, defaultValue: 'UTC' },
+        tier: { type: 'string', required: false, defaultValue: 'FREE', input: false },
+        ageConfirmedAt: { type: 'date', required: false, input: false },
+      },
+    },
     session: {
       cookieCache: {
         enabled: false,
       },
+      additionalFields: {
+        deviceId: { type: 'string', required: false, input: false },
+      },
     },
     advanced: {
+      useSecureCookies,
       ipAddress: {
         disableIpTracking: true,
       },
@@ -118,14 +124,11 @@ export function getAuth() {
       user: {
         create: {
           before: async (user) => {
-            const name =
-              typeof user.name === 'string' && user.name.trim().length > 0
-                ? user.name.trim().slice(0, 40)
-                : 'Member';
             return {
               data: {
-                displayName: name,
+                displayName: normalizeDisplayName(user.name),
                 image: null,
+                ageConfirmedAt: new Date(),
               },
             };
           },
@@ -137,15 +140,32 @@ export function getAuth() {
       session: {
         create: {
           before: async (session, ctx) => {
-            const headers = ctx?.headers;
-            const cookieHeader = headers?.get('cookie');
-            const userAgent = headers?.get('user-agent');
-            const ip = ctx?.request?.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? null;
-            const deviceId = await ensureDeviceForSession(session.userId, cookieHeader, userAgent);
+            const cookieHeader =
+              ctx?.headers?.get('cookie') ?? ctx?.request?.headers.get('cookie');
+            const userAgent =
+              ctx?.headers?.get('user-agent') ?? ctx?.request?.headers.get('user-agent');
+            const forwardedFor =
+              ctx?.headers?.get('x-forwarded-for') ??
+              ctx?.request?.headers.get('x-forwarded-for');
+            const ip = forwardedFor?.split(',')[0]?.trim() ?? null;
+            const { deviceId, isNew } = await ensureDeviceForSession(
+              session.userId,
+              cookieHeader,
+              userAgent,
+            );
+            if (isNew && ctx) {
+              ctx.setCookie(DEVICE_COOKIE_NAME, deviceId, {
+                httpOnly: true,
+                secure: useSecureCookies,
+                sameSite: 'lax',
+                path: '/',
+                maxAge: DEVICE_COOKIE_MAX_AGE_SECONDS,
+              });
+            }
             return {
               data: {
                 deviceId,
-                ipAddress: hashIp(ip),
+                ipAddress: hashIpAddress(ip, env.CODE_PEPPER),
                 userAgent: userAgent?.slice(0, 300) ?? null,
               },
             };
