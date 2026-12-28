@@ -6,15 +6,22 @@ import {
 } from '../lib/cache-tags';
 import {
   createEntrySchema,
+  decodeEntryCursor,
+  encodeEntryCursor,
+  entryIdParamsSchema,
+  listEntriesQuerySchema,
   normalizeOptionalText,
   parseListenedAtUtc,
+  updateEntrySchema,
 } from '../lib/entries';
 import {
   CONTEXT_CHIPS,
   DAILY_ENTRY_LIMIT,
+  JOURNAL_PAGE_SIZE,
   MAX_CONTEXT_LENGTH,
   MAX_NOTE_LENGTH,
   MOOD_OPTIONS,
+  formatUtcForTimezone,
 } from '../lib/entry-constants';
 
 const validPayload = {
@@ -131,5 +138,62 @@ describe('journal entry validation (FR-15 to FR-19)', () => {
     for (const tag of insightsTagsForMember('member-2')) {
       expect(m1.has(tag)).toBe(false);
     }
+  });
+
+  it('encodes and decodes (listenedAt, id) pagination cursors and enforces 20 per page (FR-21)', () => {
+    expect(JOURNAL_PAGE_SIZE).toBe(20);
+    const listenedAt = new Date('2026-12-28T06:00:00.000Z');
+    const token = encodeEntryCursor({ listenedAt, id: 'entry_42' });
+    const decoded = decodeEntryCursor(token);
+    expect(decoded?.id).toBe('entry_42');
+    expect(decoded?.listenedAt.toISOString()).toBe('2026-12-28T06:00:00.000Z');
+    expect(decodeEntryCursor('not-valid-base64-json')).toBeNull();
+  });
+
+  it('validates entry list filter query params and PATCH update payloads (FR-20, FR-22)', () => {
+    expect(entryIdParamsSchema.safeParse({ id: 'entry_1' }).success).toBe(true);
+    expect(entryIdParamsSchema.safeParse({ id: '   ' }).success).toBe(false);
+
+    expect(
+      listEntriesQuerySchema.parse({
+        mood: 'FOCUSED',
+        minRating: '4',
+        context: 'Late night coding',
+        q: 'Burna',
+      }),
+    ).toEqual({
+      mood: 'FOCUSED',
+      minRating: 4,
+      context: 'Late night coding',
+      q: 'Burna',
+    });
+
+    expect(
+      listEntriesQuerySchema.safeParse({ minRating: '6' }).success,
+    ).toBe(false);
+    expect(
+      listEntriesQuerySchema.safeParse({ mood: 'INVALID' }).success,
+    ).toBe(false);
+
+    expect(updateEntrySchema.safeParse({}).success).toBe(false);
+    expect(
+      updateEntrySchema.safeParse({ rating: 4, note: 'Updated note' }).success,
+    ).toBe(true);
+    expect(
+      updateEntrySchema.safeParse({ rating: 4, userId: 'other' }).success,
+    ).toBe(false);
+  });
+
+  it('formats UTC timestamps in the member timezone with UTC fallback (FR-41)', () => {
+    const formatted = formatUtcForTimezone(
+      '2026-12-28T12:00:00.000Z',
+      'Africa/Lagos',
+    );
+    expect(formatted).toContain('13:00');
+    const fallback = formatUtcForTimezone(
+      '2026-12-28T12:00:00.000Z',
+      'Invalid/Zone',
+    );
+    expect(fallback).toContain('12:00');
   });
 });

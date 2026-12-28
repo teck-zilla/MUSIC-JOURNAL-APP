@@ -30,6 +30,7 @@ export type JournalEntryDraft = {
 type JournalModalProps = {
   song: SongSearchResult;
   initialDraft?: JournalEntryDraft | null;
+  mode?: 'create' | 'edit';
   onClose: () => void;
   onSave: (draft: JournalEntryDraft) => void;
 };
@@ -52,6 +53,7 @@ function makeClientUuid(): string {
 export function JournalModal({
   song,
   initialDraft = null,
+  mode = 'create',
   onClose,
   onSave,
 }: JournalModalProps) {
@@ -164,7 +166,9 @@ export function JournalModal({
       <div className="song-detail-dialog stack">
         <div className="song-detail-header">
           <div>
-            <h2 id="journal-modal-title">Log journal entry</h2>
+            <h2 id="journal-modal-title">
+              {mode === 'edit' ? 'Edit journal entry' : 'Log journal entry'}
+            </h2>
             <p className="muted">
               <strong>{song.title}</strong> — {song.artist}
               {song.album ? ` · ${song.album}` : ''}
@@ -315,7 +319,7 @@ export function JournalModal({
 
           <div className="row">
             <button type="submit" className="button-primary">
-              Save entry
+              {mode === 'edit' ? 'Save changes' : 'Save entry'}
             </button>
             <button
               type="button"

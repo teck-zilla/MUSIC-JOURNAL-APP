@@ -1,27 +1,30 @@
-import Link from 'next/link';
+import { prisma } from '@/lib/db';
+import { listMemberEntries } from '@/lib/entries-server';
 import { requireServerSession } from '@/lib/session';
 import { AppNav } from './app-nav';
+import { JournalList } from './journal-list';
 
 export const dynamic = 'force-dynamic';
 
 export default async function HomePage() {
   const member = await requireServerSession();
+  const [page, userRecord] = await Promise.all([
+    listMemberEntries(member.userId),
+    prisma.user.findUnique({
+      where: { id: member.userId },
+      select: { timezone: true },
+    }),
+  ]);
 
   return (
     <>
       <AppNav activePath="/" displayName={member.displayName} />
-      <main id="main-content" className="page-shell stack">
-        <section className="card stack">
-          <h1>Journal</h1>
-          <p className="muted">
-            Welcome back, {member.displayName}. Search for a song to start exploring the catalogue.
-          </p>
-          <div className="row">
-            <Link href="/search" className="button-primary">
-              Search songs
-            </Link>
-          </div>
-        </section>
+      <main id="main-content" className="page-shell">
+        <JournalList
+          initialEntries={page.entries}
+          initialNextCursor={page.nextCursor}
+          timeZone={userRecord?.timezone ?? 'UTC'}
+        />
       </main>
     </>
   );
