@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { wipeClientCaches } from '@/lib/client-cache';
 import {
+  MANUAL_SONG_MAX_LENGTH,
   formatDurationMs,
   isSafeExternalUrl,
   shouldRecordPreviewPlay,
@@ -22,6 +23,10 @@ type SearchResponse = {
 
 type SongDetailResponse = {
   song: SongDetail;
+};
+
+type ManualSongResponse = {
+  song: SongSearchResult;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -67,6 +72,10 @@ function isSongDetailResponse(value: unknown): value is SongDetailResponse {
   return isRecord(value) && isSongDetail(value.song);
 }
 
+function isManualSongResponse(value: unknown): value is ManualSongResponse {
+  return isRecord(value) && isSong(value.song);
+}
+
 function readError(value: unknown): string | null {
   if (!isRecord(value) || !('error' in value)) return null;
   const error: unknown = value.error;
@@ -107,6 +116,12 @@ export function SearchForm() {
   const [detailSong, setDetailSong] = useState<SongDetail | null>(null);
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [manualSongs, setManualSongs] = useState<SongSearchResult[]>([]);
+  const [manualTitle, setManualTitle] = useState('');
+  const [manualArtist, setManualArtist] = useState('');
+  const [manualSubmitting, setManualSubmitting] = useState(false);
+  const [manualError, setManualError] = useState<string | null>(null);
+  const [manualNotice, setManualNotice] = useState<string | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const playTrackRef = useRef<{
@@ -328,6 +343,56 @@ export function SearchForm() {
     }
   }
 
+  async function handleManualAdd(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const title = manualTitle.trim();
+    const artist = manualArtist.trim();
+    setManualError(null);
+    setManualNotice(null);
+
+    if (!title || !artist) {
+      setManualError('Enter both a song title and an artist.');
+      return;
+    }
+
+    setManualSubmitting(true);
+    try {
+      const response = await fetch('/api/songs/manual', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ title, artist }),
+      });
+
+      if (response.status === 401) {
+        await wipeClientCaches();
+        router.replace('/signin');
+        router.refresh();
+        return;
+      }
+
+      const payload: unknown = await response.json();
+      if (!response.ok || !isManualSongResponse(payload)) {
+        setManualError(readError(payload) ?? 'Could not add song right now.');
+        setManualSubmitting(false);
+        return;
+      }
+
+      setManualSongs((prev) => [payload.song, ...prev]);
+      setManualTitle('');
+      setManualArtist('');
+      setManualNotice('Added to your personal songs.');
+      setManualSubmitting(false);
+    } catch {
+      setManualError('Could not add song right now.');
+      setManualSubmitting(false);
+    }
+  }
+
+  const displayedSongs = [...manualSongs, ...songs];
+
   return (
     <section className="stack">
       <div className="stack">
@@ -369,7 +434,7 @@ export function SearchForm() {
       ) : null}
 
       <ul className="song-list">
-        {songs.map((song) => {
+        {displayedSongs.map((song) => {
           const isPlaying = playingSongId === song.id;
           const hasPreview = isSafeExternalUrl(song.previewUrl);
           const hasArt = isSafeExternalUrl(song.artworkUrl);
@@ -445,6 +510,67 @@ export function SearchForm() {
         })}
       </ul>
 
+      <section className="card stack" aria-labelledby="manual-song-heading">
+        <h2 id="manual-song-heading">Add it yourself</h2>
+        <p className="muted">
+          Can&apos;t find a song? Add it by hand. Manual songs are visible only
+          to you and have no preview audio.
+        </p>
+
+        <form className="stack" onSubmit={(event) => void handleManualAdd(event)}>
+          <div className="stack">
+            <label htmlFor="manual-song-title">Song title</label>
+            <input
+              id="manual-song-title"
+              type="text"
+              className="field-input"
+              required
+              maxLength={MANUAL_SONG_MAX_LENGTH}
+              value={manualTitle}
+              onChange={(event) => setManualTitle(event.target.value)}
+            />
+          </div>
+
+          <div className="stack">
+            <label htmlFor="manual-song-artist">Artist</label>
+            <input
+              id="manual-song-artist"
+              type="text"
+              className="field-input"
+              required
+              maxLength={MANUAL_SONG_MAX_LENGTH}
+              value={manualArtist}
+              onChange={(event) => setManualArtist(event.target.value)}
+            />
+          </div>
+
+          <div className="row">
+            <button
+              type="submit"
+              className="button-primary"
+              disabled={
+                manualSubmitting ||
+                manualTitle.trim().length === 0 ||
+                manualArtist.trim().length === 0
+              }
+            >
+              {manualSubmitting ? 'Adding...' : 'Add song'}
+            </button>
+          </div>
+
+          {manualNotice ? (
+            <p aria-live="polite" className="muted">
+              {manualNotice}
+            </p>
+          ) : null}
+          {manualError ? (
+            <p role="alert" className="alert">
+              {manualError}
+            </p>
+          ) : null}
+        </form>
+      </section>
+
       {detailSong ? (
         <div
           className="song-detail-backdrop"
@@ -483,7 +609,10 @@ export function SearchForm() {
                 className="song-art-600"
               />
             ) : (
-              <div className="song-art-placeholder song-art-600-placeholder" aria-hidden="true">
+              <div
+                className="song-art-placeholder song-art-600-placeholder"
+                aria-hidden="true"
+              >
                 ♪
               </div>
             )}

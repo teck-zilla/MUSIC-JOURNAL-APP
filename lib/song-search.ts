@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Song, SongSource } from '@prisma/client';
 import { z } from 'zod';
 import {
+  MANUAL_SONG_MAX_LENGTH,
   formatDurationMs,
   isSafeExternalUrl,
   toArtworkUrl600,
@@ -10,6 +11,7 @@ import {
 } from './song-display';
 
 export {
+  MANUAL_SONG_MAX_LENGTH,
   formatDurationMs,
   isSafeExternalUrl,
   toArtworkUrl600,
@@ -33,6 +35,14 @@ export const searchQuerySchema = z.object({
 export const songIdParamsSchema = z.object({
   id: z.string().trim().min(1).max(64),
 });
+
+// Strict two-field schema matching FR-14: title and artist only, up to 200 characters each.
+export const createManualSongSchema = z
+  .object({
+    title: z.string().trim().min(1).max(MANUAL_SONG_MAX_LENGTH),
+    artist: z.string().trim().min(1).max(MANUAL_SONG_MAX_LENGTH),
+  })
+  .strict();
 
 const optionalUrlSchema = z.preprocess(
   (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
@@ -144,8 +154,8 @@ export function parseItunesResponse(payload: unknown): SongCandidate[] {
   return parsed;
 }
 
-export function toSongResults(songs: Song[]): SongSearchResult[] {
-  return songs.map((song) => ({
+export function toSongResult(song: Song): SongSearchResult {
+  return {
     id: song.id,
     title: song.title,
     artist: song.artist,
@@ -154,7 +164,11 @@ export function toSongResults(songs: Song[]): SongSearchResult[] {
     previewUrl: song.previewUrl,
     trackViewUrl: song.trackViewUrl,
     source: song.source,
-  }));
+  };
+}
+
+export function toSongResults(songs: Song[]): SongSearchResult[] {
+  return songs.map(toSongResult);
 }
 
 export function toSongDetail(song: Song): SongDetail {
