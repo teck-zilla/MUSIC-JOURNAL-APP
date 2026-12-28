@@ -4,9 +4,10 @@ import {
   SongSource,
   SystemEventKind,
 } from '@prisma/client';
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { getAuth } from '@/lib/auth';
 import { prisma } from '@/lib/db';
+import { ensureSongVectorForItunesSong } from '@/lib/vectors';
 import {
   createEntrySchema,
   decodeEntryCursor,
@@ -205,6 +206,13 @@ export async function POST(request: Request) {
     }
 
     invalidateMemberDerivedCaches(userId);
+
+    // PRD 8.4 step 2: Embed ITUNES songs asynchronously after responding so entry save stays fast (G2).
+    if (song.source === SongSource.ITUNES) {
+      after(async () => {
+        await ensureSongVectorForItunesSong(song.id);
+      });
+    }
 
     return NextResponse.json(
       { entry: toJournalEntryDto(outcome.entry) },
