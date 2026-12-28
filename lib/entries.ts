@@ -35,7 +35,83 @@ export const createEntrySchema = z
   })
   .strict();
 
+export const entryIdParamsSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+});
+
+export const updateEntrySchema = z
+  .object({
+    rating: z.number().int().min(MIN_RATING).max(MAX_RATING).optional(),
+    moods: z
+      .array(z.enum(MOOD_VALUES))
+      .min(MIN_MOODS)
+      .max(MAX_MOODS)
+      .refine((values) => new Set(values).size === values.length, {
+        message: 'Moods must be unique',
+      })
+      .optional(),
+    context: z.string().trim().max(MAX_CONTEXT_LENGTH).nullish(),
+    note: z.string().trim().max(MAX_NOTE_LENGTH).nullish(),
+    listenedAt: z.iso.datetime({ offset: true }).optional(),
+  })
+  .strict()
+  .refine(
+    (data) =>
+      data.rating !== undefined ||
+      data.moods !== undefined ||
+      data.context !== undefined ||
+      data.note !== undefined ||
+      data.listenedAt !== undefined,
+    { message: 'At least one field must be provided' },
+  );
+
+export const listEntriesQuerySchema = z.object({
+  cursor: z.string().trim().min(1).max(256).optional(),
+  mood: z.enum(MOOD_VALUES).optional(),
+  minRating: z.coerce.number().int().min(MIN_RATING).max(MAX_RATING).optional(),
+  context: z.string().trim().min(1).max(MAX_CONTEXT_LENGTH).optional(),
+  q: z.string().trim().min(1).max(120).optional(),
+});
+
+const entryCursorPayloadSchema = z
+  .object({
+    listenedAt: z.iso.datetime({ offset: true }),
+    id: z.string().trim().min(1).max(64),
+  })
+  .strict();
+
+export type EntryCursor = {
+  listenedAt: Date;
+  id: string;
+};
+
 export type CreateEntryInput = z.infer<typeof createEntrySchema>;
+export type UpdateEntryInput = z.infer<typeof updateEntrySchema>;
+export type ListEntriesQuery = z.infer<typeof listEntriesQuerySchema>;
+
+export function encodeEntryCursor(cursor: EntryCursor): string {
+  return Buffer.from(
+    JSON.stringify({
+      listenedAt: cursor.listenedAt.toISOString(),
+      id: cursor.id,
+    }),
+    'utf8',
+  ).toString('base64url');
+}
+
+export function decodeEntryCursor(raw: string): EntryCursor | null {
+  try {
+    const json = Buffer.from(raw, 'base64url').toString('utf8');
+    const parsedJson: unknown = JSON.parse(json);
+    const result = entryCursorPayloadSchema.safeParse(parsedJson);
+    if (!result.success) return null;
+    const listenedAt = new Date(result.data.listenedAt);
+    if (Number.isNaN(listenedAt.getTime())) return null;
+    return { listenedAt, id: result.data.id };
+  } catch {
+    return null;
+  }
+}
 
 export function parseListenedAtUtc(
   rawListenedAt: string,
@@ -55,7 +131,10 @@ export function normalizeOptionalText(
 }
 
 type EntryWithSong = JournalEntry & {
-  song: Pick<Song, 'id' | 'title' | 'artist' | 'album' | 'artworkUrl' | 'source'>;
+  song: Pick<
+    Song,
+    'id' | 'title' | 'artist' | 'album' | 'artworkUrl' | 'trackViewUrl' | 'source'
+  >;
 };
 
 export function toJournalEntryDto(entry: EntryWithSong): JournalEntryDto {
@@ -77,6 +156,7 @@ export function toJournalEntryDto(entry: EntryWithSong): JournalEntryDto {
       artist: entry.song.artist,
       album: entry.song.album,
       artworkUrl: entry.song.artworkUrl,
+      trackViewUrl: entry.song.trackViewUrl,
       source: entry.song.source,
     },
   };

@@ -38,6 +38,7 @@ export const MAX_MOODS = 3;
 export const MAX_CONTEXT_LENGTH = 40;
 export const MAX_NOTE_LENGTH = 2000;
 export const DAILY_ENTRY_LIMIT = 30;
+export const JOURNAL_PAGE_SIZE = 20;
 export const LISTENED_AT_MIN_UTC_MS = Date.UTC(2000, 0, 1, 0, 0, 0);
 export const LISTENED_AT_MAX_FUTURE_MS = 5 * 60 * 1000;
 
@@ -47,6 +48,7 @@ export type JournalEntrySongSummary = {
   artist: string;
   album: string | null;
   artworkUrl: string | null;
+  trackViewUrl: string | null;
   source: 'ITUNES' | 'OFFLINE_SEED' | 'MANUAL';
 };
 
@@ -95,4 +97,25 @@ export function parseLocalDateTimeToIso(value: string): string | null {
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return null;
   return parsed.toISOString();
+}
+
+export function formatUtcForTimezone(
+  isoUtc: string,
+  timeZone: string,
+): string {
+  const date = new Date(isoUtc);
+  if (Number.isNaN(date.getTime())) return isoUtc;
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone,
+    }).format(date);
+  } catch {
+    return new Intl.DateTimeFormat('en-GB', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: 'UTC',
+    }).format(date);
+  }
 }

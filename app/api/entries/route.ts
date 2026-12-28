@@ -4,42 +4,88 @@ import {
   SongSource,
   SystemEventKind,
 } from '@prisma/client';
-import { revalidateTag } from 'next/cache';
 import { NextResponse } from 'next/server';
 import { getAuth } from '@/lib/auth';
-import {
-  discoverTagForMember,
-  insightsTagsForMember,
-} from '@/lib/cache-tags';
 import { prisma } from '@/lib/db';
 import {
   createEntrySchema,
+  decodeEntryCursor,
+  listEntriesQuerySchema,
   normalizeOptionalText,
   parseListenedAtUtc,
   toJournalEntryDto,
 } from '@/lib/entries';
+import {
+  ENTRY_SONG_SUMMARY_SELECT,
+  invalidateMemberDerivedCaches,
+  listMemberEntries,
+} from '@/lib/entries-server';
 import { DAILY_ENTRY_LIMIT } from '@/lib/entry-constants';
 import { startOfUtcDay } from '@/lib/song-search';
 
 export const runtime = 'nodejs';
 
-const SONG_SUMMARY_SELECT = {
-  id: true,
-  title: true,
-  artist: true,
-  album: true,
-  artworkUrl: true,
-  source: true,
-} as const;
-
 function jsonError(status: number, error: string) {
   return NextResponse.json({ error }, { status });
 }
 
-function invalidateMemberDerivedCaches(userId: string) {
-  const tags = [discoverTagForMember(userId), ...insightsTagsForMember(userId)];
-  for (const tag of tags) {
-    revalidateTag(tag, { expire: 0 });
+function optionalParam(params: URLSearchParams, key: string): string | undefined {
+  const value = params.get(key);
+  if (value === null || value.trim() === '') return undefined;
+  return value;
+}
+
+export async function GET(request: Request) {
+  try {
+    const session = await getAuth().api.getSession({
+      headers: request.headers,
+    });
+    if (!session?.user?.id) {
+      return jsonError(401, 'Sign in required');
+    }
+
+    const params = new URL(request.url).searchParams;
+    const parsedQuery = listEntriesQuerySchema.safeParse({
+      cursor: optionalParam(params, 'cursor'),
+      mood: optionalParam(params, 'mood'),
+      minRating: optionalParam(params, 'minRating'),
+      context: optionalParam(params, 'context'),
+      q: optionalParam(params, 'q'),
+    });
+    if (!parsedQuery.success) {
+      return jsonError(400, 'Invalid filter parameters');
+    }
+
+    const cursor = parsedQuery.data.cursor
+      ? decodeEntryCursor(parsedQuery.data.cursor)
+      : null;
+    if (parsedQuery.data.cursor && !cursor) {
+      return jsonError(400, 'Invalid cursor');
+    }
+
+    const page = await listMemberEntries(
+      session.user.id,
+      {
+        mood: parsedQuery.data.mood,
+        minRating: parsedQuery.data.minRating,
+        context: parsedQuery.data.context,
+        q: parsedQuery.data.q,
+      },
+      cursor,
+    );
+
+    return NextResponse.json(page, {
+      headers: { 'Cache-Control': 'private' },
+    });
+  } catch {
+    try {
+      await prisma.systemEvent.create({
+        data: { kind: SystemEventKind.OTHER, message: 'ENTRY_LIST_FAIL' },
+      });
+    } catch {
+      return jsonError(500, 'Could not load journal entries.');
+    }
+    return jsonError(500, 'Could not load journal entries.');
   }
 }
 
@@ -98,7 +144,7 @@ export async function POST(request: Request) {
       // Idempotency check runs before daily limit so a retried save always returns 200 with the existing entry (FR-19).
       const existing = await tx.journalEntry.findUnique({
         where: { userId_clientId: { userId, clientId } },
-        include: { song: { select: SONG_SUMMARY_SELECT } },
+        include: { song: { select: ENTRY_SONG_SUMMARY_SELECT } },
       });
       if (existing) {
         return { kind: 'existing' as const, entry: existing };
@@ -125,7 +171,7 @@ export async function POST(request: Request) {
           origin,
           listenedAt,
         },
-        include: { song: { select: SONG_SUMMARY_SELECT } },
+        include: { song: { select: ENTRY_SONG_SUMMARY_SELECT } },
       });
 
       await tx.usageCounter.upsert({
