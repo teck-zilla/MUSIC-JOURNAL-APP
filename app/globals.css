@@ -566,3 +566,22 @@ a.apple-music-badge:hover {
   font-weight: 600;
   font-size: 0.9rem;
 }
+
+.code-reveal {
+  padding: 1rem;
+  border-radius: 0.5rem;
+  background-color: var(--bg);
+  border: 1px solid var(--accent);
+}
+
+.code-reveal p {
+  margin: 0;
+}
+
+.code-display {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--accent);
+}

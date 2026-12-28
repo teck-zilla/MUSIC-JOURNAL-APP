@@ -1,7 +1,7 @@
 import { betterAuth, type BetterAuthOptions } from 'better-auth';
 import { prismaAdapter } from 'better-auth/adapters/prisma';
 import { nextCookies } from 'better-auth/next-js';
-import { Platform } from '@prisma/client';
+import { Platform, type Prisma, type PrismaClient } from '@prisma/client';
 import {
   DEVICE_COOKIE_MAX_AGE_SECONDS,
   DEVICE_COOKIE_NAME,
@@ -12,6 +12,8 @@ import {
 } from '@/lib/auth-helpers';
 import { getEnv } from '@/lib/env';
 import { prisma } from '@/lib/db';
+
+type PrismaLike = PrismaClient | Prisma.TransactionClient;
 
 type SocialProviders = NonNullable<BetterAuthOptions['socialProviders']>;
 
@@ -27,23 +29,27 @@ function buildSocialProviders(env: ReturnType<typeof getEnv>): SocialProviders {
 }
 
 async function ensureDeviceForSession(
+  db: PrismaLike,
   userId: string,
   cookieHeader: string | null | undefined,
   userAgent: string | null | undefined,
 ): Promise<{ deviceId: string; isNew: boolean }> {
   const cookieValue = readCookie(cookieHeader, DEVICE_COOKIE_NAME);
   if (cookieValue) {
-    const existing = await prisma.device.findFirst({
+    const existing = await db.device.findFirst({
       where: { id: cookieValue, userId, revokedAt: null },
       select: { id: true },
     });
     if (existing) {
-      await prisma.device.update({ where: { id: existing.id }, data: { lastSeenAt: new Date() } });
+      await db.device.update({
+        where: { id: existing.id },
+        data: { lastSeenAt: new Date() },
+      });
       return { deviceId: existing.id, isNew: false };
     }
   }
 
-  const device = await prisma.device.create({
+  const device = await db.device.create({
     data: {
       userId,
       label: 'Device',
@@ -54,46 +60,50 @@ async function ensureDeviceForSession(
   return { deviceId: device.id, isNew: true };
 }
 
-async function ensureFirstSignInData(userId: string) {
-  const existingConnections = await prisma.platformConnection.findMany({
+async function ensureFirstSignInData(db: PrismaLike, userId: string) {
+  const existingConnections = await db.platformConnection.findMany({
     where: { userId },
     select: { platform: true },
   });
   const existing = new Set(existingConnections.map((c) => c.platform));
   const missing = PLATFORM_VALUES.filter((platform) => !existing.has(platform));
   if (missing.length > 0) {
-    await prisma.platformConnection.createMany({
-      data: missing.map((platform) => ({ userId, platform, status: 'NOT_CONNECTED', simulated: true })),
+    await db.platformConnection.createMany({
+      data: missing.map((platform) => ({
+        userId,
+        platform,
+        status: 'NOT_CONNECTED',
+        simulated: true,
+      })),
       skipDuplicates: true,
     });
   }
 
-  const group = await prisma.group.upsert({
+  const group = await db.group.upsert({
     where: { name: DEFAULT_GROUP_NAME },
     update: {},
     create: { name: DEFAULT_GROUP_NAME },
     select: { id: true },
   });
-  await prisma.groupMember.upsert({
+  await db.groupMember.upsert({
     where: { groupId_userId: { groupId: group.id, userId } },
     update: {},
     create: { groupId: group.id, userId },
   });
 }
 
-let cachedAuth: ReturnType<typeof betterAuth> | undefined;
-
-export function getAuth() {
-  if (cachedAuth) return cachedAuth;
-
+function buildAuthInstance(db: PrismaLike) {
   const env = getEnv();
   const useSecureCookies = env.BETTER_AUTH_URL.startsWith('https://');
-  const auth = betterAuth({
+  return betterAuth({
     appName: 'Music Story',
     baseURL: env.BETTER_AUTH_URL,
-    trustedOrigins: buildTrustedOrigins(env.BETTER_AUTH_URL, process.env.NODE_ENV),
+    trustedOrigins: buildTrustedOrigins(
+      env.BETTER_AUTH_URL,
+      process.env.NODE_ENV,
+    ),
     secret: env.BETTER_AUTH_SECRET,
-    database: prismaAdapter(prisma, {
+    database: prismaAdapter(db, {
       provider: 'postgresql',
     }),
     socialProviders: buildSocialProviders(env),
@@ -102,7 +112,12 @@ export function getAuth() {
       additionalFields: {
         displayName: { type: 'string', required: false, defaultValue: '' },
         timezone: { type: 'string', required: false, defaultValue: 'UTC' },
-        tier: { type: 'string', required: false, defaultValue: 'FREE', input: false },
+        tier: {
+          type: 'string',
+          required: false,
+          defaultValue: 'FREE',
+          input: false,
+        },
         ageConfirmedAt: { type: 'date', required: false, input: false },
       },
     },
@@ -133,22 +148,47 @@ export function getAuth() {
             };
           },
           after: async (user) => {
-            await ensureFirstSignInData(user.id);
+            await ensureFirstSignInData(db, user.id);
           },
         },
       },
       session: {
         create: {
           before: async (session, ctx) => {
+            // Preserve pre-linked deviceId & hashed IP when POST /api/device/activate creates a session in a transaction (PRD 7.3).
+            const existingDeviceId =
+              typeof session.deviceId === 'string' && session.deviceId.length > 0
+                ? session.deviceId
+                : null;
             const cookieHeader =
-              ctx?.headers?.get('cookie') ?? ctx?.request?.headers.get('cookie');
+              ctx?.headers?.get('cookie') ??
+              ctx?.request?.headers.get('cookie');
             const userAgent =
-              ctx?.headers?.get('user-agent') ?? ctx?.request?.headers.get('user-agent');
+              ctx?.headers?.get('user-agent') ??
+              ctx?.request?.headers.get('user-agent') ??
+              (typeof session.userAgent === 'string'
+                ? session.userAgent
+                : null);
+
+            if (existingDeviceId) {
+              return {
+                data: {
+                  deviceId: existingDeviceId,
+                  ipAddress:
+                    typeof session.ipAddress === 'string'
+                      ? session.ipAddress
+                      : null,
+                  userAgent: userAgent?.slice(0, 300) ?? null,
+                },
+              };
+            }
+
             const forwardedFor =
               ctx?.headers?.get('x-forwarded-for') ??
               ctx?.request?.headers.get('x-forwarded-for');
             const ip = forwardedFor?.split(',')[0]?.trim() ?? null;
             const { deviceId, isNew } = await ensureDeviceForSession(
+              db,
               session.userId,
               cookieHeader,
               userAgent,
@@ -175,7 +215,19 @@ export function getAuth() {
     },
     plugins: [nextCookies()],
   });
+}
 
-  cachedAuth = auth as unknown as ReturnType<typeof betterAuth>;
+let cachedAuth: ReturnType<typeof betterAuth> | undefined;
+
+export function getAuth() {
+  if (cachedAuth) return cachedAuth;
+  cachedAuth = buildAuthInstance(prisma) as unknown as ReturnType<
+    typeof betterAuth
+  >;
   return cachedAuth;
+}
+
+// Used exclusively by POST /api/device/activate so internalAdapter.createSession shares the Prisma transaction (PRD 7.3, LG-5).
+export function getAuthForTransaction(tx: Prisma.TransactionClient) {
+  return buildAuthInstance(tx) as unknown as ReturnType<typeof betterAuth>;
 }

@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { getAuth } from '@/lib/auth';
@@ -36,6 +37,9 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
         <h1>Sign in</h1>
         <p className="muted">Sign in to Music Story.</p>
         <SignInForm initialError={initialError} />
+        <p className="muted">
+          Have an activation code? <Link href="/link">Link this device</Link>
+        </p>
       </section>
     </main>
   );

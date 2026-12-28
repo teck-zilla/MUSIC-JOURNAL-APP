@@ -3,14 +3,18 @@ import { OfflineSyncBridge } from './offline-sync-bridge';
 import { SignOutButton } from './sign-out-button';
 
 type AppNavProps = {
-  activePath: '/' | '/search';
+  activePath: '/' | '/search' | '/settings';
   displayName: string;
   memberId: string;
 };
 
-const NAV_ITEMS: ReadonlyArray<{ href: '/' | '/search'; label: string }> = [
+const NAV_ITEMS: ReadonlyArray<{
+  href: '/' | '/search' | '/settings';
+  label: string;
+}> = [
   { href: '/', label: 'Journal' },
   { href: '/search', label: 'Search' },
+  { href: '/settings', label: 'Settings' },
 ];
 
 export function AppNav({ activePath, displayName, memberId }: AppNavProps) {

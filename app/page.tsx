@@ -8,11 +8,14 @@ export const dynamic = 'force-dynamic';
 
 export default async function HomePage() {
   const member = await requireServerSession();
-  const [page, userRecord] = await Promise.all([
+  const [page, userRecord, activeDeviceCount] = await Promise.all([
     listMemberEntries(member.userId),
     prisma.user.findUnique({
       where: { id: member.userId },
       select: { timezone: true },
+    }),
+    prisma.device.count({
+      where: { userId: member.userId, revokedAt: null },
     }),
   ]);
 
@@ -29,6 +32,7 @@ export default async function HomePage() {
           initialEntries={page.entries}
           initialNextCursor={page.nextCursor}
           timeZone={userRecord?.timezone ?? 'UTC'}
+          showLinkDeviceOffer={page.entries.length >= 1 && activeDeviceCount <= 1}
         />
       </main>
     </>
