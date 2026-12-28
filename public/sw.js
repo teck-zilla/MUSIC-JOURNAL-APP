@@ -108,13 +108,14 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Protected app shell navigations (/, /search, /discover): network-first, fallback to cached shell offline.
+  // Protected app shell navigations (/, /search, /discover, /insights): network-first, fallback to cached shell offline.
   if (
     request.mode === 'navigate' &&
     url.origin === self.location.origin &&
     (url.pathname === '/' ||
       url.pathname === '/search' ||
-      url.pathname === '/discover')
+      url.pathname === '/discover' ||
+      url.pathname === '/insights')
   ) {
     event.respondWith(
       caches.open(PAGES_CACHE).then(async (cache) => {
