@@ -1,6 +1,8 @@
 import { SystemEventKind } from '@prisma/client';
+import { revalidateTag } from 'next/cache';
 import { NextResponse } from 'next/server';
 import { getAuth } from '@/lib/auth';
+import { insightsTagsForMember } from '@/lib/cache-tags';
 import { updateMeSchema } from '@/lib/connections';
 import { prisma } from '@/lib/db';
 
@@ -48,6 +50,12 @@ export async function PATCH(request: Request) {
         timezone: true,
       },
     });
+
+    if (parsed.data.timezone !== undefined) {
+      for (const tag of insightsTagsForMember(userId)) {
+        revalidateTag(tag, { expire: 0 });
+      }
+    }
 
     return NextResponse.json(
       { user: updated },

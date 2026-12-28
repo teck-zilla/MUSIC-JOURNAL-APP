@@ -3,18 +3,31 @@ import { OfflineSyncBridge } from './offline-sync-bridge';
 import { SignOutButton } from './sign-out-button';
 
 type AppNavProps = {
-  activePath: '/' | '/search' | '/discover' | '/profile' | '/settings';
+  activePath:
+    | '/'
+    | '/search'
+    | '/discover'
+    | '/insights'
+    | '/profile'
+    | '/settings';
   displayName: string;
   memberId: string;
 };
 
 const NAV_ITEMS: ReadonlyArray<{
-  href: '/' | '/search' | '/discover' | '/profile' | '/settings';
+  href:
+    | '/'
+    | '/search'
+    | '/discover'
+    | '/insights'
+    | '/profile'
+    | '/settings';
   label: string;
 }> = [
   { href: '/', label: 'Journal' },
   { href: '/search', label: 'Search' },
   { href: '/discover', label: 'Discover' },
+  { href: '/insights', label: 'Insights' },
   { href: '/profile', label: 'Profile' },
   { href: '/settings', label: 'Settings' },
 ];
